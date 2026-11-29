@@ -83,6 +83,7 @@ static class Commands {
       case "taskbar": if (B(a, "show")) Taskbar.Show(); else Taskbar.Hide(); return Taskbar.Report();
       case "appbar": return Shell.AppBar((int)L(a, "left"), (int)L(a, "right"), (int)L(a, "bottom"), (int)L(a, "height"));
       case "appbarRemove": Shell.AppBarRemove(); return true;
+      case "clickwatch": ClickWatch.On = B(a, "on"); return true;
       case "dockzone": Watch.Zone = new[] { (int)L(a, "top"), (int)L(a, "left"), (int)L(a, "right") }; return true;
       case "minrects": Shell.SetMinRects(Arr(a, "hw"), Arr(a, "r"), Arr(a, "d")); return true;
       case "keys": Win.Keys(Arr(a, "vks").Select(x => (byte)x).ToArray()); return true;
@@ -598,9 +599,27 @@ static class Tray {
 }
 
 // ---------------------------------------------------------------- watcher (windows, full screen, tray, keys)
+// mouse buttons pressed anywhere while a Nimbus panel is open, so a click outside closes it
+// (polled, not hooked: a low-level mouse hook can make the cursor stutter)
+static class ClickWatch {
+  public static volatile bool On;
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+  public static void Start() { var t = new Thread(Loop); t.IsBackground = true; t.Start(); }
+  static void Loop() {
+    bool was = false;
+    while (true) {
+      Thread.Sleep(On ? 15 : 150);
+      bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0 || (GetAsyncKeyState(0x04) & 0x8000) != 0;
+      if (On && down && !was) { POINT p; N.GetCursorPos(out p); Program.Send(Watch.Ev("mousedown", new Dictionary<string, object> { { "x", p.x }, { "y", p.y } })); }
+      was = down;
+    }
+  }
+}
+
 static class Watch {
   public static int[] Zone;
   public static void Start() {
+    ClickWatch.Start();
     var t = new Thread(Loop); t.IsBackground = true; t.Start();
   }
   static void Loop() {

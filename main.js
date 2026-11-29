@@ -120,6 +120,7 @@ function onHelperEvent(ev, data) {
     }
     case 'fullscreen': S.fullscreen = data; updateDocks(); break;
     case 'covered': S.covered = data; updateDocks(); break;
+    case 'mousedown': outsideClick(data); break;
     case 'startkey': cursorDock()?.win.webContents.send('startkey'); break;
     case 'appkey': primary()?.win.webContents.send('appkey', data); break;
     case 'winkey': cursorDock()?.win.webContents.send('openPanel', { A: 'controls', N: 'notifs', V: 'clipboard' }[data]); break;
@@ -266,6 +267,7 @@ function setPanel(d, open) {
   closePop();
   if (was && was !== d) { was.win.setFocusable(false); updateDock(was); }
   d.win.setFocusable(open);
+  safe(call('clickwatch', { on: open }));
   if (open && !holds.drag) {
     openedAt = Date.now();
     d.win.focus();
@@ -277,6 +279,13 @@ function setPanel(d, open) {
   updateDock(d);
 }
 const closePanel = () => { if (panelDock) panelDock.win.webContents.send('closePanel'); };
+// a click anywhere outside the open panel (and its popup) closes it, even if Nimbus never got the focus
+function outsideClick(pt) {
+  if (!panelDock || holds.shelf || holds.drag || trayHold) return;
+  const p = screen.screenToDipPoint(pt);
+  if (inside(p, toScreen(panelDock, panelDock.rect), 2) || (W.pop?.isVisible() && inside(p, W.pop.getBounds(), 2))) return;
+  closePanel();
+}
 function pollCursor() {
   const p = screen.getCursorScreenPoint();
   const overPop = W.pop?.isVisible() && inside(p, W.pop.getBounds(), 6);
