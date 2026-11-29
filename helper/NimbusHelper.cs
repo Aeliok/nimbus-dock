@@ -86,7 +86,7 @@ static class Commands {
       case "dockzone": Watch.Zone = new[] { (int)L(a, "top"), (int)L(a, "left"), (int)L(a, "right") }; return true;
       case "minrects": Shell.SetMinRects(Arr(a, "hw"), Arr(a, "r"), Arr(a, "d")); return true;
       case "keys": Win.Keys(Arr(a, "vks").Select(x => (byte)x).ToArray()); return true;
-      case "winact": Win.Activate(L(a, "hwnd"), B(a, "toggle")); return true;
+      case "winact": Extra.Peek(0, false, 0); Win.Activate(L(a, "hwnd"), B(a, "toggle")); return true; // a Peek still on would undo the activation
       case "winclose": foreach (var h in Arr(a, "hwnds")) Win.Close(h); return true;
       case "focus": Win.ForceForeground(new IntPtr(L(a, "hwnd"))); return true;
       case "refocus": Win.Refocus(); return true;

@@ -51,7 +51,14 @@ pop.addEventListener('click', (e) => {
   const r = e.target.closest('[data-run]');
   if (r) { api.appsRun(data.exe, data.actions[+r.dataset.run][1]); api.popHide(); return; }
   const pv = e.target.closest('[data-hw]');
-  if (pv) { api.helper('winact', { hwnd: +pv.dataset.hw, toggle: false }); api.popHide(); return; }
+  if (pv) {
+    // end Peek first, otherwise turning it off afterwards undoes the activation
+    clearTimeout(peekT);
+    if (peeking) { peeking = 0; api.peek(0, false); }
+    api.helper('winact', { hwnd: +pv.dataset.hw, toggle: false });
+    api.popHide();
+    return;
+  }
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act) {
     if (act === 'new') api.launch(data.path);
