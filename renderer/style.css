@@ -396,9 +396,9 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
   --accent: #0a84ff; --accent-bg: #0a84ff; --accent-fg: #fff; --fill: #fff;
   --card: rgba(255, 255, 255, .07); --card-hi: rgba(255, 255, 255, .13);
   --line: rgba(255, 255, 255, .08);
-  /* specular light: bright where the glass curves (top-left and bottom-right), no outline around it */
-  --spec: inset 1.5px 1.5px 1px -1px rgba(255, 255, 255, .6), inset -1.5px -1.5px 1px -1px rgba(255, 255, 255, .32), inset 0 0 22px rgba(255, 255, 255, .045);
-  --spec-sm: inset 1px 1px .5px -.5px rgba(255, 255, 255, .45), inset -1px -1px .5px -.5px rgba(255, 255, 255, .2);
+  /* no edge highlight: the glass has no visible outline */
+  --spec: 0 0 0 transparent;
+  --spec-sm: 0 0 0 transparent;
   --rim: var(--spec-sm);
   --tint: rgba(10, 10, 14, .1);
   --fg: #fff; --dim: rgba(255, 255, 255, .82); --faint: rgba(255, 255, 255, .62);
@@ -416,7 +416,7 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
 .theme-glass .bg::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
   background: linear-gradient(180deg, rgba(255, 255, 255, .14), rgba(255, 255, 255, 0) 30%), var(--tint);
-  box-shadow: inset 1.5px 1.5px 1px -1px rgba(255, 255, 255, .9), inset -1.5px -1.5px 1px -1px rgba(255, 255, 255, .55), inset 0 0 0 .5px rgba(255, 255, 255, .16), inset 0 0 26px rgba(255, 255, 255, .07);
+  box-shadow: none;
 }
 /* the background shows through a lot: text gets a soft shadow to stay readable on any wallpaper */
 .theme-glass .face { text-shadow: 0 1px 2px rgba(0, 0, 0, .4); }
@@ -435,8 +435,8 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
 .theme-glass .tile:hover, .theme-glass .net:hover, .theme-glass .chip:hover { background: var(--card-hi); }
 .theme-glass .tog, .theme-glass .pwb .c, .theme-glass .dbtn, .theme-glass .ibtn:not(.play) { border-radius: 50%; }
 .theme-glass .tog, .theme-glass .pwb .c { background: rgba(255, 255, 255, .1); box-shadow: var(--spec-sm); }
-.theme-glass .tog.on, .theme-glass .chip.blue, .theme-glass .chip.on { background: var(--accent-bg); color: #fff; box-shadow: inset 1px 1px .5px -.5px rgba(255, 255, 255, .6), inset -1px -1px .5px -.5px rgba(255, 255, 255, .25); }
-.theme-glass .ibtn.play { background: var(--accent-bg); color: #fff; box-shadow: inset 1px 1px .5px -.5px rgba(255, 255, 255, .6), inset -1px -1px .5px -.5px rgba(255, 255, 255, .25); }
+.theme-glass .tog.on, .theme-glass .chip.blue, .theme-glass .chip.on { background: var(--accent-bg); color: #fff; box-shadow: none; }
+.theme-glass .ibtn.play { background: var(--accent-bg); color: #fff; box-shadow: none; }
 .theme-glass .go { background: var(--accent-bg); color: #fff; }
 /* capsule tab group with the active pill, like the iOS tab bar */
 .theme-glass .tabs { background: rgba(255, 255, 255, .06); border-radius: 999px; padding: 3px; box-shadow: var(--spec-sm); }
@@ -452,7 +452,7 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
   --card: rgba(255, 255, 255, .42); --card-hi: rgba(255, 255, 255, .7); --line: rgba(0, 0, 0, .08);
   --fill: #0a84ff;
 }
-.theme-glasslight { --tint: rgba(255, 255, 255, .26); --spec: inset 1.5px 1.5px 1px -1px rgba(255, 255, 255, .95), inset -1.5px -1.5px 1px -1px rgba(255, 255, 255, .6), inset 0 0 22px rgba(255, 255, 255, .2); --spec-sm: inset 1px 1px .5px -.5px rgba(255, 255, 255, .95), inset -1px -1px .5px -.5px rgba(255, 255, 255, .5); }
+.theme-glasslight { --tint: rgba(255, 255, 255, .26); --spec: 0 0 0 transparent; --spec-sm: 0 0 0 transparent; }
 .theme-glasslight .bg { background: rgba(236, 239, 245, .85) !important; }
 .theme-glasslight .bg.wallglass::before { filter: blur(22px) saturate(1.5) brightness(1.08); }
 .theme-glasslight.material-solid { --tint: rgba(244, 246, 250, .6); }
