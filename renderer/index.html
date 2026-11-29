@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; style-src 'self' 'unsafe-inline'">
+<title>Nimbus</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="shell" data-mode="bar">
+  <div class="bg"><div class="art-tint"></div></div>
+
+  <!-- Floating: dock con le app -->
+  <div class="face" id="dock">
+    <div class="bar">
+      <button class="dbtn" id="startBtn" title="Start (clic destro: Start di Windows)"></button>
+      <button class="dbtn" id="searchBtn" title="Cerca"></button>
+      <div class="sep"></div>
+      <div id="apps"></div>
+      <div class="sep"></div>
+      <div id="desks"></div>
+      <button class="dbtn" id="panelBtn" title="Pannello"></button>
+      <button class="dbtn wide" id="quickBtn" title="Impostazioni rapide"></button>
+      <button class="dbtn" id="notifBtn" title="Notifiche"></button>
+      <button class="dclock" id="dockClock"><b></b><span></span></button>
+      <button class="dbtn" id="trayBtn" title="App nella tray" hidden></button>
+      <button id="desktopBtn" title="Mostra desktop"></button>
+    </div>
+  </div>
+
+  <!-- Notch: pillola attaccata al bordo -->
+  <div class="face" id="notch">
+    <div class="pill">
+      <img class="pill-art" alt="">
+      <span class="pill-text"></span>
+      <span class="bars"><i></i><i></i><i></i><i></i></span>
+    </div>
+  </div>
+
+  <!-- Pannello -->
+  <div class="face" id="panel">
+    <div class="panel-inner">
+      <header>
+        <nav class="tabs" id="tabsLeft"></nav>
+        <div class="hcenter">
+          <div class="hclock"><b id="hTime"></b><span id="hDate"></span></div>
+          <div class="seg small" id="calSeg"><button data-sub="cal">Calendario</button><button data-sub="rem">Promemoria</button></div>
+        </div>
+        <nav class="tabs" id="tabsRight"></nav>
+      </header>
+      <div id="body"></div>
+      <div class="pdock">
+        <div id="panelApps"></div>
+        <div class="sep"></div>
+        <div id="panelDesks"></div>
+        <div id="panelTray"></div>
+        <button class="dbtn" id="panelDesktop" title="Mostra desktop"></button>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="common.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

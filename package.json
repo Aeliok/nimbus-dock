@@ -1,0 +1,53 @@
+{
+  "name": "nimbus-dock",
+  "productName": "Nimbus",
+  "version": "0.4.0",
+  "description": "Custom dock per Windows",
+  "author": "aeliok",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --publish never",
+    "release": "electron-builder --win nsis --publish always"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.aeliok.nimbus",
+    "productName": "Nimbus",
+    "copyright": "© aeliok",
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "helper/NimbusHelper.exe",
+        "to": "helper/NimbusHelper.exe"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Nimbus-Setup.exe"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Aeliok",
+        "repo": "nimbus-dock"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "repository": "https://github.com/Aeliok/nimbus-dock"
+}

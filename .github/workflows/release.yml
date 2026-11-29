@@ -1,0 +1,26 @@
+# Pubblica una nuova versione: compila l'helper e l'installer su Windows e li carica in una Release di GitHub.
+# Si avvia spingendo un tag "vX.Y.Z" (deve corrispondere a "version" in package.json).
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Compila NimbusHelper.exe
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:exe /optimize+ /r:System.Data.dll /r:System.Drawing.dll /out:helper\NimbusHelper.exe helper\NimbusHelper.cs
+          if ($LASTEXITCODE -ne 0) { Write-Warning "Compilazione non riuscita: uso l'helper gia' presente nel repository"; git checkout -- helper/NimbusHelper.exe }
+      - run: npm install
+      - run: npx electron-builder --win nsis --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

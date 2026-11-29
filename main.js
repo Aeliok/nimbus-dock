@@ -1,0 +1,688 @@
+// Nimbus — processo principale.
+// Il dock e il pannello sono la stessa "shell" che si trasforma dentro una finestra fissa lungo il fondo dello schermo,
+// che lascia passare i clic ovunque tranne sopra la forma visibile.
+// Popup (anteprime, menu, tray) e notifiche hanno finestre proprie; l'integrazione con Windows è in NimbusHelper.exe.
+const { app, BrowserWindow, ipcMain, screen, shell, dialog, desktopCapturer, nativeImage, net, Notification, clipboard } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { spawn, exec } = require('child_process');
+const { autoUpdater } = require('electron-updater');
+
+if (!app.requestSingleInstanceLock()) app.quit();
+app.setAppUserModelId('com.aeliok.nimbus');
+
+const BASE_ZOOM = 1.2; // il 100% di Nimbus è leggibile anche su schermi ad alta risoluzione
+const CFG_PATH = path.join(app.getPath('userData'), 'config.json');
+const LOG_PATH = path.join(app.getPath('userData'), 'nimbus.log');
+const IMG_EXT = /\.(jpe?g|png|bmp|webp|gif)$/i;
+
+let cfg;
+const S = { windows: [], tray: [], media: null, fullscreen: false, covered: false, desktops: null };
+const W = {}; // finestre: pop, toast (i dock sono in docks)
+const zoom = () => cfg.scale * BASE_ZOOM;
+const display = () => screen.getPrimaryDisplay();
+const run = (cmd) => exec(cmd, { windowsHide: true });
+
+function log(line) { try { fs.appendFileSync(LOG_PATH, `[${new Date().toISOString()}] ${line}\n`); } catch { /* disco */ } }
+
+// ---------------------------------------------------------------- configurazione
+function defaultPinned() {
+  const la = process.env.LOCALAPPDATA || '', ad = process.env.APPDATA || '';
+  const pf = process.env.ProgramFiles || 'C:\\Program Files', pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  return [
+    ['Esplora file', 'C:\\Windows\\explorer.exe'],
+    ['Chrome', path.join(pf, 'Google\\Chrome\\Application\\chrome.exe')],
+    ['Edge', path.join(pf86, 'Microsoft\\Edge\\Application\\msedge.exe')],
+    ['Spotify', path.join(ad, 'Spotify\\Spotify.exe')],
+    ['VS Code', path.join(la, 'Programs\\Microsoft VS Code\\Code.exe')],
+  ].filter(([, p]) => fs.existsSync(p)).map(([name, p]) => ({ name, path: p }));
+}
+function loadConfig() {
+  let saved = {};
+  try { saved = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')); } catch { /* primo avvio */ }
+  cfg = {
+    layout: 'floating', theme: 'nimbus', material: 'solid', visibility: 'always', scale: 1,
+    hideTaskbar: true, autostart: true, nimbusBanners: true, city: '', wallFolder: app.getPath('pictures'),
+    pinned: null, reminders: [], shelf: [], notifSeen: 0, dismissedNotifs: [], startUsage: {},
+    multiMonitor: true, winKeys: true, accent: 'blue', icsUrls: [], clipPins: [],
+    ...saved,
+  };
+  const pick = (k, list) => { if (!list.includes(cfg[k])) cfg[k] = list[0]; };
+  pick('layout', ['floating', 'notch']); pick('theme', ['nimbus', 'glass', 'glasslight']);
+  pick('material', ['solid', 'smoked', 'album']); pick('visibility', ['always', 'hover']);
+  if (!(cfg.scale >= 0.75 && cfg.scale <= 2)) cfg.scale = 1;
+  if (!cfg.pinned) cfg.pinned = defaultPinned();
+  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!cfg.autostart });
+}
+function saveConfig() {
+  fs.mkdirSync(path.dirname(CFG_PATH), { recursive: true });
+  fs.writeFileSync(CFG_PATH, JSON.stringify(cfg, null, 2));
+}
+
+// ---------------------------------------------------------------- helper nativo
+let helper = null, helperSeq = 0;
+const waiting = new Map();
+const helperPath = () => (app.isPackaged ? path.join(process.resourcesPath, 'helper', 'NimbusHelper.exe') : path.join(__dirname, 'helper', 'NimbusHelper.exe'));
+function startHelper() {
+  log('avvio helper');
+  helper = spawn(helperPath(), [], { windowsHide: true });
+  let buf = '';
+  helper.stdout.setEncoding('utf8');
+  helper.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      let msg; try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.event) onHelperEvent(msg.event, msg.data);
+      else if (waiting.has(msg.id)) {
+        const { resolve, reject } = waiting.get(msg.id);
+        waiting.delete(msg.id);
+        msg.ok ? resolve(msg.data) : reject(new Error(msg.error));
+      }
+    }
+  });
+  helper.stderr.on('data', (d) => log('helper: ' + d.toString().trim()));
+  helper.on('error', (e) => log('helper non avviato: ' + e.message));
+  helper.on('exit', (code) => {
+    log(`helper terminato (${code})`);
+    for (const { reject } of waiting.values()) reject(new Error('helper terminato'));
+    waiting.clear();
+    helper = null;
+    if (!app.isQuitting) setTimeout(() => { startHelper(); setupShell(); }, 1500);
+  });
+}
+function call(cmd, args = {}) {
+  return new Promise((resolve, reject) => {
+    if (!helper) return reject(new Error('helper non attivo'));
+    const id = ++helperSeq;
+    waiting.set(id, { resolve, reject });
+    helper.stdin.write(JSON.stringify({ id, cmd, args }) + '\n');
+    setTimeout(() => { if (waiting.delete(id)) reject(new Error('timeout ' + cmd)); }, 15000);
+  });
+}
+const safe = (p) => p.catch((e) => { log(e.message); return null; });
+
+function broadcast(channel, data) {
+  for (const w of [W.pop, W.toast, ...docks.map((d) => d.win)]) if (w && !w.isDestroyed()) w.webContents.send(channel, data);
+}
+function onHelperEvent(ev, data) {
+  switch (ev) {
+    case 'windows': S.windows = data || []; sendWindows(); break;
+    case 'tray': S.tray = data || []; broadcast('tray', S.tray); break;
+    case 'media': {
+      // la copertina arriva solo quando cambia: la teniamo qui
+      const prev = S.media;
+      S.media = data ? { ...data, thumb: 'thumb' in data ? data.thumb : prev && prev.key === data.key ? prev.thumb : null } : null;
+      broadcast('media', S.media);
+      break;
+    }
+    case 'fullscreen': S.fullscreen = data; updateDocks(); break;
+    case 'covered': S.covered = data; updateDocks(); break;
+    case 'startkey': cursorDock()?.win.webContents.send('startkey'); break;
+    case 'appkey': primary()?.win.webContents.send('appkey', data); break;
+    case 'winkey': cursorDock()?.win.webContents.send('openPanel', { A: 'controls', N: 'notifs', V: 'clipboard' }[data]); break;
+    case 'clip': readClipboard(); break;
+    case 'desktops': S.desktops = data; broadcast('desktops', data); break;
+  }
+}
+
+// ---------------------------------------------------------------- finestre
+function makeWin(file, opts = {}, query) {
+  const w = new BrowserWindow({
+    width: 200, height: 80, show: false, frame: false, transparent: true, resizable: false, movable: false,
+    skipTaskbar: true, alwaysOnTop: true, hasShadow: false, focusable: false, backgroundColor: '#00000000',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, backgroundThrottling: false },
+    ...opts,
+  });
+  w.setAlwaysOnTop(true, 'pop-up-menu');
+  w.loadFile(path.join(__dirname, 'renderer', file), query ? { query } : undefined);
+  w.webContents.on('did-finish-load', () => w.webContents.setZoomFactor(zoom()));
+  w.webContents.on('render-process-gone', (_e, d) => { log(`${file} terminato: ${d.reason}`); w.reload(); });
+  return w;
+}
+
+// --- dock: uno per ogni schermo (se attivo), ognuno in una finestra fissa e trasparente lungo il fondo.
+// La finestra non viene mai spostata né ridimensionata: dock e pannello cambiano forma e scorrono dentro di lei
+// via CSS (niente fotogrammi vecchi o lampeggi di Windows). Fuori dalla forma visibile lascia passare i clic.
+const MAX_H = 520; // px CSS: spazio per il pannello più alto
+let docks = [], panelDock = null;
+const primary = () => docks.find((d) => d.primary) || docks[0];
+const dockOf = (e) => docks.find((d) => d.win.webContents === e.sender);
+const displayOf = (d) => screen.getAllDisplays().find((x) => x.id === d.displayId) || display();
+const inside = (p, r, m = 0) => p.x >= r.x - m && p.x <= r.x + r.width + m && p.y >= r.y - m && p.y <= r.y + r.height + m;
+function cursorDock() {
+  const p = screen.getCursorScreenPoint(), id = screen.getDisplayNearestPoint(p).id;
+  return docks.find((d) => d.displayId === id) || primary();
+}
+function dockBounds(d) {
+  const ds = displayOf(d), area = cfg.hideTaskbar ? ds.bounds : ds.workArea;
+  const h = Math.min(Math.round(MAX_H * zoom()), Math.round(area.height * 0.8));
+  return { x: ds.bounds.x, y: area.y + area.height - h, width: ds.bounds.width, height: h };
+}
+// rettangolo in px dello schermo di un rettangolo in px CSS della finestra del dock
+function toScreen(d, r) {
+  const b = d.win.getBounds(), z = zoom();
+  return { x: b.x + r.x * z, y: b.y + r.y * z, width: r.w * z, height: r.h * z };
+}
+function makeDock(ds, isPrimary) {
+  const d = { displayId: ds.id, primary: isPrimary, rect: { x: 0, y: 0, w: 0, h: 0 }, barRect: null, hidden: false, ignoring: null, hover: false, hoverT: null, fsT: null, minItems: [], minDef: null };
+  d.win = makeWin('index.html', {}, { primary: isPrimary ? '1' : '0' });
+  d.win.webContents.on('did-finish-load', () => {
+    d.win.setBounds(dockBounds(d)); setIgnore(d, true); d.win.showInactive();
+    sendWindows();
+    if (d.primary) setupShell();
+  });
+  d.win.on('minimize', () => setTimeout(() => { d.win.restore(); d.win.showInactive(); }, 50)); // Win+D
+  d.win.on('blur', () => { if (panelDock === d && !trayHold && Date.now() - openedAt > 800) closePanel(); });
+  return d;
+}
+// un dock per schermo: si ricostruiscono quando si collega o scollega un monitor
+function buildDocks() {
+  const want = cfg.multiMonitor ? screen.getAllDisplays() : [display()];
+  const pid = display().id;
+  for (const d of docks.filter((x) => !want.some((w) => w.id === x.displayId) || x.primary !== (x.displayId === pid))) { d.win.destroy(); docks.splice(docks.indexOf(d), 1); }
+  for (const ds of want) if (!docks.some((d) => d.displayId === ds.id)) docks.push(makeDock(ds, ds.id === pid));
+  if (panelDock && !docks.includes(panelDock)) panelDock = null;
+  placeDocks();
+}
+function placeDocks() { for (const d of docks) d.win.setBounds(dockBounds(d)); setupWorkArea(); }
+// ogni dock riceve solo le finestre del suo schermo (con un solo dock: tutte)
+function sendWindows() {
+  if (docks.length < 2) { for (const d of docks) d.win.webContents.send('windows', S.windows); return; }
+  const byDisplay = new Map();
+  for (const w of S.windows) {
+    const id = screen.getDisplayNearestPoint(screen.screenToDipPoint({ x: w.mx || 0, y: w.my || 0 })).id;
+    if (!byDisplay.has(id)) byDisplay.set(id, []);
+    byDisplay.get(id).push(w);
+  }
+  for (const d of docks) d.win.webContents.send('windows', byDisplay.get(d.displayId) || []);
+}
+function setIgnore(d, on) {
+  if (on === d.ignoring) return;
+  d.ignoring = on;
+  d.win.setIgnoreMouseEvents(on, { forward: true });
+}
+function setHidden(d, h) {
+  if (h === d.hidden) return;
+  d.hidden = h;
+  d.win.webContents.send('hidden', h);
+}
+// visibile: sempre (salvo finestra massimizzata che copre il dock principale), oppure solo al passaggio; mai con app a schermo intero
+function updateDocks() { for (const d of docks) updateDock(d); }
+function updateDock(d) {
+  const open = panelDock === d;
+  if (S.fullscreen && !open) {
+    setHidden(d, true);
+    if (popDock === d) closePop();
+    // a scorrimento finito si nasconde anche la finestra, così non resta sopra ai giochi
+    if (!d.fsT && d.win.isVisible()) d.fsT = setTimeout(() => { d.fsT = null; if (S.fullscreen && panelDock !== d) d.win.hide(); }, 300);
+    return;
+  }
+  clearTimeout(d.fsT); d.fsT = null;
+  if (!d.win.isVisible()) d.win.showInactive(); // l'ultimo fotogramma era già vuoto: nessun lampeggio
+  const auto = cfg.visibility === 'hover' || (d.primary && S.covered);
+  setHidden(d, !(open || d.hover || !auto || popDock === d));
+}
+
+// il pannello si chiude quando il mouse esce (dopo esserci entrato), con Esc o quando Nimbus perde il focus
+let entered = false, closeT = null, trayHold = false, inputHold = false, openedAt = 0;
+function setPanel(d, open) {
+  if (open && panelDock && panelDock !== d) panelDock.win.webContents.send('closePanel'); // un pannello alla volta
+  if (!open && panelDock !== d) return;
+  const was = panelDock;
+  panelDock = open ? d : null;
+  entered = false; trayHold = false; clearTimeout(closeT); closeT = null;
+  closePop();
+  if (was && was !== d) { was.win.setFocusable(false); updateDock(was); }
+  d.win.setFocusable(open);
+  if (open) {
+    openedAt = Date.now();
+    d.win.focus();
+    safe(call('focus', { hwnd: hwndOf(d.win) })); // anche se aperto dal tasto Windows con un'altra app in primo piano
+  } else {
+    inputHold = false;
+    safe(call('refocus'));
+  }
+  updateDock(d);
+}
+const closePanel = () => { if (panelDock) panelDock.win.webContents.send('closePanel'); };
+function pollCursor() {
+  const p = screen.getCursorScreenPoint();
+  const overPop = W.pop?.isVisible() && inside(p, W.pop.getBounds(), 6);
+  let overAny = false;
+  for (const d of docks) {
+    if (!d.win.isVisible()) continue;
+    const ds = displayOf(d).bounds;
+    const atBottom = p.y >= ds.y + ds.height - 2 && p.x >= ds.x && p.x < ds.x + ds.width;
+    const over = !d.hidden && inside(p, toScreen(d, d.rect), 2);
+    setIgnore(d, !over);
+    overAny = overAny || over;
+    const near = atBottom || over || (overPop && popDock === d);
+    if (near) {
+      clearTimeout(d.hoverT); d.hoverT = null;
+      if (!d.hover) { d.hover = true; updateDock(d); }
+    } else if (d.hover && !d.hoverT) {
+      d.hoverT = setTimeout(() => { d.hoverT = null; d.hover = false; updateDock(d); }, 700);
+    }
+    if (panelDock === d) {
+      if (over || overPop) { entered = true; trayHold = false; clearTimeout(closeT); closeT = null; }
+      else if (entered && !trayHold && !inputHold && !closeT) closeT = setTimeout(() => { closeT = null; closePanel(); }, cfg.layout === 'notch' ? 450 : 900);
+    }
+  }
+  if (popAnchor && popAutoHide && !overAny && !overPop) schedulePopHide();
+  else clearTimeout(popHideT), popHideT = null;
+}
+
+// fascia riservata in basso (solo dock principale Floating sempre visibile) e zona per il "nascondi intelligente"
+async function setupWorkArea() {
+  const d = primary();
+  if (!d?.barRect) return;
+  const ds = displayOf(d), sf = ds.scaleFactor, sb = d.win.getBounds(), bar = toScreen(d, d.barRect), bottom = sb.y + sb.height;
+  const reserve = cfg.layout === 'floating' && cfg.visibility === 'always' && cfg.hideTaskbar;
+  const band = { left: Math.round(ds.bounds.x * sf), right: Math.round((ds.bounds.x + ds.bounds.width) * sf), bottom: Math.round(bottom * sf), height: Math.round((bottom - bar.y) * sf) };
+  await safe(call(reserve ? 'appbar' : 'appbarRemove', band));
+  await safe(call('dockzone', { top: Math.round(bar.y * sf), left: band.left, right: band.right }));
+}
+const hwndOf = (w) => { const b = w.getNativeWindowHandle(); return Number(b.length >= 8 ? b.readBigUInt64LE(0) : b.readUInt32LE(0)); };
+async function setupShell() {
+  const d = primary();
+  if (!d || !helper) return;
+  await safe(call('init', { hwnd: hwndOf(d.win), exe: process.execPath }));
+  const rep = await safe(call('taskbar', { show: !cfg.hideTaskbar }));
+  if (rep) log(rep);
+  await safe(call('banners', { off: !!cfg.nimbusBanners }));
+  await safe(call('hotkeys', { on: !!cfg.winKeys }));
+  await setupWorkArea();
+}
+
+// --- popup sopra il dock o sopra un elemento del pannello
+let popAutoHide = true, popHideT = null, popAnchor = null, popDock = null;
+function showPop(d, kind, data, rect, autoHide = true) {
+  popAutoHide = autoHide;
+  clearTimeout(popHideT); popHideT = null;
+  popAnchor = rect; popDock = d;
+  W.pop.webContents.send('pop', { kind, data });
+}
+function placePop(sz) {
+  if (!popAnchor || !popDock) return;
+  const ds = displayOf(popDock).bounds, z = zoom(), b = popDock.win.getBounds(), r = popAnchor;
+  const w = Math.round(sz.w * z), h = Math.round(sz.h * z);
+  const cx = b.x + (r.x + r.w / 2) * z;
+  const x = Math.round(Math.max(ds.x + 6, Math.min(cx - w / 2, ds.x + ds.width - w - 6)));
+  W.pop.setBounds({ x, y: Math.round(b.y + r.top * z - h + 4 * z), width: w, height: h });
+  if (!W.pop.isVisible()) { W.pop.showInactive(); updateDock(popDock); }
+}
+function schedulePopHide() { if (!popHideT) popHideT = setTimeout(() => { popHideT = null; closePop(); }, 280); }
+// prima di nascondere il popup lo si svuota: alla prossima apertura Windows non mostra il contenuto vecchio
+function closePop() {
+  clearTimeout(popHideT); popHideT = null;
+  if (!popAnchor) return;
+  popAnchor = null;
+  peek(0, false);
+  if (W.pop?.isVisible()) W.pop.webContents.send('pop:clear');
+}
+
+// anteprima Peek della finestra sotto la miniatura; il popup delle anteprime resta visibile sopra
+let peeking = false;
+function peek(hwnd, on) {
+  if (!on && !peeking) return;
+  peeking = on;
+  safe(call('peek', { hwnd, on, keep: on ? hwndOf(W.pop) : 0 }));
+}
+ipcMain.on('peek', (_e, hwnd, on) => peek(hwnd, on));
+
+// --- notifiche a comparsa: in basso a destra dello schermo principale, sopra il dock
+function placeToast(sz) {
+  if (!sz.h) { W.toast.hide(); return; }
+  const d = primary(), ds = displayOf(d).bounds, z = zoom(), sb = d.win.getBounds();
+  const top = d.barRect ? toScreen(d, d.barRect).y : sb.y + sb.height;
+  const w = Math.round(sz.w * z), h = Math.round(sz.h * z);
+  W.toast.setBounds({ x: ds.x + ds.width - w - Math.round(8 * z), y: Math.round(top - h + 4 * z), width: w, height: h });
+  if (!W.toast.isVisible()) W.toast.showInactive();
+}
+function toast(note) { if (W.toast) W.toast.webContents.send('toast', note); }
+
+function createWindows() {
+  W.pop = makeWin('pop.html');
+  W.toast = makeWin('toast.html');
+  buildDocks();
+  screen.on('display-metrics-changed', placeDocks);
+  screen.on('display-added', buildDocks);
+  screen.on('display-removed', buildDocks);
+  setInterval(pollCursor, 30);
+}
+function applyZoom() {
+  for (const w of [W.pop, W.toast, ...docks.map((d) => d.win)]) w.webContents.setZoomFactor(zoom());
+  placeDocks();
+}
+
+// ---------------------------------------------------------------- appunti: cronologia (testo e immagini), le fissate restano
+const clips = [];
+function readClipboard() {
+  try {
+    const fmts = clipboard.availableFormats();
+    let item = null;
+    if (fmts.some((f) => f.startsWith('image/'))) {
+      const img = clipboard.readImage();
+      if (!img.isEmpty()) {
+        const { width, height } = img.getSize();
+        const small = width > 360 ? img.resize({ width: 360 }) : img;
+        item = { kind: 'image', data: small.toDataURL(), full: width * height < 4e6 ? img.toDataURL() : small.toDataURL(), label: `Immagine ${width}×${height}` };
+      }
+    } else {
+      const text = clipboard.readText();
+      if (text && text.trim()) item = { kind: 'text', text: text.slice(0, 20000) };
+    }
+    if (!item) return;
+    const key = item.kind === 'text' ? item.text : item.data;
+    const dup = clips.findIndex((c) => (c.kind === 'text' ? c.text : c.data) === key);
+    if (dup >= 0) clips.splice(dup, 1);
+    clips.unshift({ id: Date.now(), time: Date.now(), ...item });
+    clips.length = Math.min(clips.length, 40);
+    broadcast('clips', clips);
+  } catch (e) { log('appunti: ' + e.message); }
+}
+
+// ---------------------------------------------------------------- IPC
+ipcMain.handle('cfg:get', () => cfg);
+ipcMain.handle('cfg:set', async (_e, patch) => {
+  Object.assign(cfg, patch);
+  saveConfig();
+  broadcast('cfg', cfg);
+  if ('autostart' in patch && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!cfg.autostart });
+  if ('nimbusBanners' in patch) safe(call('banners', { off: !!cfg.nimbusBanners }));
+  if ('winKeys' in patch) safe(call('hotkeys', { on: !!cfg.winKeys }));
+  if ('hideTaskbar' in patch) { const rep = await safe(call('taskbar', { show: !cfg.hideTaskbar })); if (rep) log(rep); placeDocks(); }
+  if ('scale' in patch) applyZoom();
+  if ('multiMonitor' in patch) { buildDocks(); sendWindows(); }
+  if ('visibility' in patch || 'layout' in patch) { setupWorkArea(); updateDocks(); }
+  return cfg;
+});
+ipcMain.handle('state', (e) => ({ ...S, primary: !!dockOf(e)?.primary, clips }));
+ipcMain.handle('helper', (_e, cmd, args) => call(cmd, args));
+
+// il dock riporta dove si trova (px CSS nella finestra): serve per i clic, i popup e la fascia riservata
+ipcMain.on('shell:rect', (e, r, final, mode) => {
+  const d = dockOf(e);
+  if (!d) return;
+  d.rect = r;
+  if (final && mode === 'bar') {
+    const changed = !d.barRect || r.x !== d.barRect.x || r.y !== d.barRect.y || r.w !== d.barRect.w || r.h !== d.barRect.h;
+    d.barRect = r;
+    if (changed && d.primary) setupWorkArea();
+  }
+});
+ipcMain.on('shell:mode', (e, mode) => { const d = dockOf(e); if (d && (mode === 'panel') !== (panelDock === d)) setPanel(d, mode === 'panel'); });
+ipcMain.on('shell:hold', (_e, kind, on) => { if (kind === 'tray') trayHold = on; else inputHold = on; });
+// posizioni delle icone (px CSS nella finestra del dock) → pixel fisici, per l'animazione di riduzione a icona
+ipcMain.on('shell:minrects', (e, items, def) => {
+  const d = dockOf(e);
+  if (!d) return;
+  const b = d.win.getBounds(), sf = displayOf(d).scaleFactor, z = zoom();
+  const px = (r) => [b.x + r[0] * z, b.y + r[1] * z, b.x + r[2] * z, b.y + r[3] * z].map((v) => Math.round(v * sf));
+  d.minItems = items.map((i) => ({ hwnd: i.hwnd, r: px(i.rect) }));
+  d.minDef = px(def);
+  const all = docks.flatMap((x) => x.minItems), pd = primary().minDef || d.minDef;
+  safe(call('minrects', { hw: all.map((i) => i.hwnd), r: all.flatMap((i) => i.r), d: pd }));
+});
+ipcMain.on('pop:show', (e, kind, data, rect, autoHide) => showPop(dockOf(e) || popDock || primary(), kind, data, rect, autoHide));
+ipcMain.on('pop:size', (_e, sz) => placePop(sz));
+ipcMain.on('pop:hide', () => closePop());
+ipcMain.on('pop:cleared', () => { if (!popAnchor && W.pop.isVisible()) { W.pop.hide(); const d = popDock; popDock = null; if (d) updateDock(d); } });
+ipcMain.on('toast:size', (_e, sz) => placeToast(sz));
+ipcMain.on('toast:show', (_e, note) => toast(note));
+ipcMain.on('panel:open', (_e, tab) => primary().win.webContents.send('openPanel', tab));
+
+// appunti: rimettere un elemento negli appunti e (se richiesto) incollarlo nell'app di prima
+ipcMain.handle('clip:use', async (_e, item, paste) => {
+  if (item.kind === 'image') clipboard.writeImage(nativeImage.createFromDataURL(item.full || item.data));
+  else clipboard.writeText(item.text);
+  if (paste) { closePanel(); await new Promise((r) => setTimeout(r, 180)); await safe(call('refocus')); await new Promise((r) => setTimeout(r, 80)); safe(call('keys', { vks: [0x11, 0x56] })); }
+});
+ipcMain.handle('clip:remove', (_e, id) => { const i = clips.findIndex((c) => c.id === id); if (i >= 0) clips.splice(i, 1); broadcast('clips', clips); });
+ipcMain.handle('clip:clear', () => { clips.length = 0; broadcast('clips', clips); });
+
+// avvio con argomenti (azioni del menu: finestra in incognito, nuova finestra…)
+ipcMain.handle('apps:run', (_e, exe, args) => { spawn(exe, args || [], { detached: true, stdio: 'ignore' }).unref(); });
+// file recenti di un'app: i collegamenti nella cartella Recenti di Windows, filtrati per le estensioni che quell'app apre
+const assocCache = new Map();
+ipcMain.handle('apps:recent', async (_e, appPath) => {
+  let exePath = appPath;
+  try { if (appPath.toLowerCase().endsWith('.lnk')) exePath = shell.readShortcutLink(appPath).target || appPath; } catch { /* lnk rotto */ }
+  const dir = path.join(process.env.APPDATA || '', 'Microsoft\\Windows\\Recent');
+  let files = [];
+  try { files = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.lnk')).map((f) => path.join(dir, f)); } catch { return { exe: exePath, files: [] }; }
+  files = files.map((f) => ({ f, t: fs.statSync(f).mtimeMs })).sort((a, b) => b.t - a.t).slice(0, 150);
+  const items = [];
+  for (const { f, t } of files) {
+    let target;
+    try { target = shell.readShortcutLink(f).target; } catch { continue; }
+    const ext = path.extname(target || '').toLowerCase();
+    if (target && ext && ext !== '.exe' && ext !== '.lnk') items.push({ target, ext, t });
+  }
+  const need = [...new Set(items.map((i) => i.ext))].filter((x) => !assocCache.has(x));
+  if (need.length) { const r = (await safe(call('assoc', { exts: need.join(',') }))) || {}; need.forEach((x) => assocCache.set(x, (r[x] || '').toLowerCase())); }
+  const exe = path.basename(exePath).toLowerCase();
+  const seen = new Set();
+  const recent = items.filter((i) => path.basename(assocCache.get(i.ext) || '') === exe && fs.existsSync(i.target) && !seen.has(i.target) && seen.add(i.target))
+    .slice(0, 7).map((i) => ({ path: i.target, name: path.basename(i.target), t: i.t }));
+  return { exe: exePath, files: recent };
+});
+// ricerca file nell'indice di Windows
+ipcMain.handle('files:find', (_e, q) => safe(call('findfiles', { q })).then((r) => r || []));
+// cambio valuta (BCE, aggiornato ogni giorno) per la ricerca: "10 usd in eur"
+const fxCache = new Map();
+ipcMain.handle('fx', async (_e, from, to) => {
+  const k = from + to;
+  if (!fxCache.has(k) || Date.now() - fxCache.get(k).t > 3600000) {
+    const j = await (await net.fetch(`https://api.frankfurter.app/latest?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)).json();
+    fxCache.set(k, { t: Date.now(), rate: j.rates?.[to] });
+  }
+  return fxCache.get(k).rate ?? null;
+});
+// calendario esterno (Google/Outlook) dall'indirizzo segreto in formato iCal: nessun accesso all'account
+ipcMain.handle('ics', async (_e, urls) => {
+  const out = [];
+  for (const u of urls) {
+    try { out.push(await (await net.fetch(u.replace(/^webcal:/i, 'https:'))).text()); } catch (e) { log('calendario: ' + e.message); }
+  }
+  return out;
+});
+// backup delle impostazioni
+ipcMain.handle('cfg:export', async () => {
+  const r = await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('documents'), 'nimbus-impostazioni.json'), filters: [{ name: 'JSON', extensions: ['json'] }] });
+  if (r.canceled) return false;
+  fs.writeFileSync(r.filePath, JSON.stringify(cfg, null, 2));
+  return true;
+});
+ipcMain.handle('cfg:import', async () => {
+  const r = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
+  if (r.canceled) return false;
+  try {
+    const data = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'));
+    Object.assign(cfg, data); saveConfig();
+    app.relaunch(); app.quit(); // si riparte con le impostazioni importate
+    return true;
+  } catch { return false; }
+});
+
+ipcMain.handle('apps:icons', (_e, paths) => Promise.all(paths.map(iconFor)));
+ipcMain.handle('apps:exeNames', (_e, paths) => paths.map((p) => {
+  try { if (p.toLowerCase().endsWith('.lnk')) p = shell.readShortcutLink(p).target || p; } catch { /* lnk rotto */ }
+  return path.basename(p).toLowerCase();
+}));
+ipcMain.handle('apps:launch', (_e, p) => shell.openPath(p));
+ipcMain.handle('apps:pick', async () => {
+  const r = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: 'App', extensions: ['exe', 'lnk'] }] });
+  return r.canceled ? [] : r.filePaths;
+});
+// anteprime: una sola cattura per tutte le finestre richieste
+ipcMain.handle('previews', async (_e, hwnds) => {
+  const want = new Set(hwnds.map(String)), out = {};
+  const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 320, height: 196 } }).catch(() => []);
+  for (const s of sources) { const hw = s.id.split(':')[1]; if (want.has(hw) && !s.thumbnail.isEmpty()) out[hw] = s.thumbnail.toDataURL(); }
+  return out;
+});
+
+let startCache = null;
+const startIcons = new Map();
+ipcMain.handle('start:apps', async () => {
+  if (!startCache) { startCache = (await safe(call('startapps'))) || []; setTimeout(() => { startCache = null; }, 600000); }
+  return startCache;
+});
+ipcMain.handle('start:icon', async (_e, id) => {
+  if (!startIcons.has(id)) startIcons.set(id, await safe(call('icon', { path: 'shell:AppsFolder\\' + id, size: 64 })));
+  return startIcons.get(id);
+});
+ipcMain.handle('start:launch', (_e, id) => { run(`explorer.exe "shell:AppsFolder\\${id.replace(/"/g, '')}"`); });
+ipcMain.handle('start:info', () => ({
+  user: os.userInfo().username,
+  folders: [['Documenti', 'documents'], ['Download', 'downloads'], ['Immagini', 'pictures'], ['Musica', 'music'], ['Video', 'videos']].map(([n, k]) => ({ name: n, path: app.getPath(k) })),
+}));
+
+let cpuPrev = os.cpus();
+function cpuPercent() {
+  const now = os.cpus();
+  let idle = 0, total = 0;
+  now.forEach((c, i) => {
+    const p = (cpuPrev[i] || c).times, t = c.times;
+    idle += t.idle - p.idle;
+    total += (t.user - p.user) + (t.nice - p.nice) + (t.sys - p.sys) + (t.irq - p.irq) + (t.idle - p.idle);
+  });
+  cpuPrev = now;
+  return total ? Math.round(100 * (1 - idle / total)) : 0;
+}
+ipcMain.handle('stats', async () => ({ cpu: cpuPercent(), memTotal: os.totalmem(), memUsed: os.totalmem() - os.freemem(), uptime: os.uptime(), ...((await safe(call('stats'))) || {}) }));
+ipcMain.handle('display:info', () => { const d = display(); return `${Math.round(d.size.width * d.scaleFactor)}×${Math.round(d.size.height * d.scaleFactor)}`; });
+ipcMain.handle('wifi:ssid', () => new Promise((resolve) => {
+  exec('netsh wlan show interfaces', { windowsHide: true }, (err, out) => { const m = !err && out.match(/^\s*SSID\s*:\s*(.+)$/m); resolve(m ? m[1].trim() : ''); });
+}));
+ipcMain.handle('wifi:list', () => new Promise((resolve) => {
+  exec('netsh wlan show networks mode=bssid', { windowsHide: true }, (err, out) => {
+    if (err) return resolve([]);
+    const nets = [];
+    for (const block of out.split(/\r?\n(?=SSID \d+)/)) {
+      const ssid = block.match(/^SSID \d+\s*:\s*(.*)$/m), sig = block.match(/(?:Segnale|Signal)\s*:\s*(\d+)%/), auth = block.match(/(?:Autenticazione|Authentication)\s*:\s*(.+)$/m);
+      if (ssid && ssid[1].trim()) nets.push({ ssid: ssid[1].trim(), signal: sig ? +sig[1] : 0, open: !!auth && /Open|Aperta/i.test(auth[1]) });
+    }
+    exec('netsh wlan show profiles', { windowsHide: true }, (e2, prof) => {
+      const saved = e2 ? [] : [...prof.matchAll(/:\s*(.+)$/gm)].map((m) => m[1].trim());
+      resolve(nets.sort((a, b) => b.signal - a.signal).map((n) => ({ ...n, saved: saved.includes(n.ssid) })));
+    });
+  });
+}));
+ipcMain.handle('wifi:connect', (_e, ssid) => new Promise((resolve) => {
+  exec(`netsh wlan connect name="${ssid.replace(/"/g, '')}"`, { windowsHide: true }, (err) => resolve(!err));
+}));
+
+// testi sincronizzati da lrclib.net
+ipcMain.handle('lyrics', async (_e, q) => {
+  const get = async (url) => { const r = await net.fetch(url, { headers: { 'User-Agent': 'Nimbus Dock (aeliok)' } }); return r.ok ? r.json() : null; };
+  try {
+    const params = new URLSearchParams({ track_name: q.title || '', artist_name: q.artist || '' });
+    if (q.album) params.set('album_name', q.album);
+    if (q.duration) params.set('duration', String(Math.round(q.duration)));
+    let j = await get('https://lrclib.net/api/get?' + params);
+    if (!j) {
+      const list = await get('https://lrclib.net/api/search?' + new URLSearchParams({ track_name: q.title || '', artist_name: q.artist || '' }));
+      j = Array.isArray(list) ? list.find((x) => x.syncedLyrics) || list[0] : null;
+    }
+    return j ? { synced: j.syncedLyrics || null, plain: j.plainLyrics || null } : null;
+  } catch { return null; }
+});
+// meteo da Open-Meteo (posizione dalla città scelta o dall'indirizzo IP)
+ipcMain.handle('weather', async (_e, city) => {
+  const json = async (url) => (await net.fetch(url)).json();
+  let lat, lon, name;
+  if (city) {
+    const g = await json(`https://geocoding-api.open-meteo.com/v1/search?count=1&language=it&name=${encodeURIComponent(city)}`);
+    if (!g.results?.length) throw new Error('città non trovata');
+    ({ latitude: lat, longitude: lon, name } = g.results[0]);
+  } else ({ latitude: lat, longitude: lon, city: name } = await json('https://ipwho.is/'));
+  const q = 'current=temperature_2m,apparent_temperature,weather_code,relative_humidity_2m,wind_speed_10m,is_day&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto&forecast_days=6';
+  return { place: name, data: await json(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&${q}`) };
+});
+
+ipcMain.handle('wall:pickFolder', async () => { const r = await dialog.showOpenDialog({ properties: ['openDirectory'] }); return r.canceled ? null : r.filePaths[0]; });
+ipcMain.handle('wall:list', (_e, folder) => { try { return fs.readdirSync(folder).filter((f) => IMG_EXT.test(f)).map((f) => ({ name: f, path: path.join(folder, f) })); } catch { return []; } });
+ipcMain.handle('wall:thumb', async (_e, p) => {
+  try { return (await nativeImage.createThumbFromPath(p, { width: 360, height: 220 })).toDataURL(); } catch { /* formato non supportato dalla shell */ }
+  try { return nativeImage.createFromPath(p).resize({ width: 360 }).toDataURL(); } catch { return null; }
+});
+ipcMain.on('shelf:drag', async (e, p) => {
+  const icon = (await app.getFileIcon(p, { size: 'normal' }).catch(() => null)) || nativeImage.createEmpty();
+  e.sender.startDrag({ file: p, icon });
+});
+
+ipcMain.handle('open', (_e, target) => {
+  if (/^(control|taskmgr)$/i.test(target)) return run(target); // strumenti di Windows senza indirizzo ms-settings
+  return /^[a-z-]+:/i.test(target) && !/^[a-z]:\\/i.test(target) ? shell.openExternal(target) : shell.openPath(target);
+});
+ipcMain.handle('file:icon', (_e, p) => iconFor(p));
+ipcMain.handle('power', (_e, action, minutes) => {
+  const cmds = { shutdown: 'shutdown /s /t 0', restart: 'shutdown /r /t 0', lock: 'rundll32.exe user32.dll,LockWorkStation', sleep: 'rundll32.exe powrprof.dll,SetSuspendState 0,1,0', logout: 'shutdown /l', schedule: `shutdown /s /t ${Math.round((minutes || 0) * 60)}`, cancel: 'shutdown /a' };
+  if (cmds[action]) run(cmds[action]);
+});
+// promemoria e timer: nel popup di Nimbus, o come notifica di Windows se i banner di Nimbus sono spenti
+ipcMain.handle('notify', (_e, title, body) => {
+  if (cfg.nimbusBanners) toast({ id: Date.now(), app: 'Nimbus', title, body, img: '', time: Date.now() });
+  else new Notification({ title, body }).show();
+});
+ipcMain.handle('log:path', () => LOG_PATH);
+ipcMain.handle('helper:running', () => !!helper);
+ipcMain.on('log', (_e, line) => log('ui: ' + line));
+ipcMain.handle('quit', () => app.quit());
+
+async function iconFor(p) {
+  let target = p;
+  try {
+    if (p.toLowerCase().endsWith('.lnk')) {
+      const l = shell.readShortcutLink(p);
+      target = l.icon && fs.existsSync(l.icon) ? l.icon : l.target && fs.existsSync(l.target) ? l.target : p;
+    }
+  } catch { /* lnk rotto: si usa il file */ }
+  const hi = await safe(call('icon', { path: target, size: 64 }));
+  if (hi) return hi;
+  try { return (await app.getFileIcon(target, { size: 'large' })).toDataURL(); } catch { return null; }
+}
+
+// ---------------------------------------------------------------- aggiornamenti automatici (versioni pubblicate su GitHub)
+let upd = { state: 'idle' };
+function setUpd(u) { upd = u; broadcast('update', { version: app.getVersion(), ...upd }); }
+function checkUpdates() { if (app.isPackaged) autoUpdater.checkForUpdates().catch((e) => setUpd({ state: 'error', msg: e.message })); }
+function setupUpdates() {
+  if (!app.isPackaged) return;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true; // se non riavvii subito, si installa alla prossima chiusura
+  autoUpdater.logger = { info: (m) => log('aggiornamenti: ' + m), warn: (m) => log('aggiornamenti: ' + m), error: (m) => log('aggiornamenti: ' + m), debug() {} };
+  autoUpdater.on('checking-for-update', () => setUpd({ state: 'checking' }));
+  autoUpdater.on('update-available', (i) => setUpd({ state: 'download', next: i.version, pct: 0 }));
+  autoUpdater.on('download-progress', (p) => setUpd({ state: 'download', next: upd.next, pct: Math.round(p.percent) }));
+  autoUpdater.on('update-not-available', () => setUpd({ state: 'latest' }));
+  autoUpdater.on('error', (e) => setUpd({ state: 'error', msg: e.message }));
+  autoUpdater.on('update-downloaded', (i) => {
+    setUpd({ state: 'ready', next: i.version });
+    toast({ id: Date.now(), app: 'Nimbus', title: `Nimbus ${i.version} è pronto`, body: 'Riavvia da Impostazioni → Aggiornamenti, oppure si installa alla prossima chiusura.', time: Date.now() });
+  });
+  setTimeout(checkUpdates, 15000);
+  setInterval(checkUpdates, 6 * 3600000);
+}
+ipcMain.handle('update:get', () => ({ version: app.getVersion(), ...upd }));
+ipcMain.handle('update:check', () => checkUpdates());
+ipcMain.handle('update:install', () => { app.isQuitting = true; autoUpdater.quitAndInstall(true, true); });
+
+// ---------------------------------------------------------------- avvio e chiusura
+app.on('second-instance', () => { for (const d of docks) { d.hover = true; updateDock(d); } });
+app.whenReady().then(() => {
+  loadConfig();
+  startHelper();
+  createWindows();
+  setupUpdates();
+});
+app.on('before-quit', () => {
+  app.isQuitting = true;
+  // l'helper, chiuso stdin, rimette barra di Windows e banner come prima (anche se Nimbus va in crash)
+  if (helper) { helper.stdin.write(JSON.stringify({ id: 0, cmd: 'appbarRemove', args: {} }) + '\n'); helper.stdin.end(); }
+});
