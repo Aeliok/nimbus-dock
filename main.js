@@ -43,7 +43,7 @@ function loadConfig() {
   try { saved = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')); } catch { /* first run */ }
   cfg = {
     layout: 'floating', theme: 'nimbus', material: 'solid', visibility: 'always', scale: 1,
-    hideTaskbar: true, snapEdge: false, autostart: true, nimbusBanners: true, city: '', wallFolder: app.getPath('pictures'),
+    hideTaskbar: true, snapEdge: false, reserveSpace: false, autostart: true, nimbusBanners: true, city: '', wallFolder: app.getPath('pictures'),
     pinned: null, reminders: [], shelf: [], notifSeen: 0, dismissedNotifs: [], startUsage: {},
     multiMonitor: true, winKeys: true, accent: 'blue', icsUrls: [], clipPins: [],
     ...saved,
@@ -303,12 +303,12 @@ function pollCursor() {
   else clearTimeout(popHideT), popHideT = null;
 }
 
-// reserved band at the bottom (main Floating dock, always visible only) and the zone for smart auto-hide
+// reserved band at the bottom (main Floating dock, always visible, only if the user opts in) and the zone for smart auto-hide
 async function setupWorkArea() {
   const d = primary();
   if (!d?.barRect) return;
   const ds = displayOf(d), sf = ds.scaleFactor, sb = d.win.getBounds(), bar = toScreen(d, d.barRect), bottom = sb.y + sb.height;
-  const reserve = cfg.layout === 'floating' && cfg.visibility === 'always' && cfg.hideTaskbar;
+  const reserve = cfg.reserveSpace && cfg.layout === 'floating' && cfg.visibility === 'always' && cfg.hideTaskbar;
   const band = { left: Math.round(ds.bounds.x * sf), right: Math.round((ds.bounds.x + ds.bounds.width) * sf), bottom: Math.round(bottom * sf), height: Math.round((bottom - bar.y) * sf) };
   await safe(call(reserve ? 'appbar' : 'appbarRemove', band));
   await safe(call('dockzone', { top: Math.round(bar.y * sf), left: band.left, right: band.right }));
@@ -430,7 +430,7 @@ ipcMain.handle('cfg:set', async (_e, patch) => {
   if ('hideTaskbar' in patch) { const rep = await safe(call('taskbar', { show: !cfg.hideTaskbar })); if (rep) log(rep); placeDocks(); }
   if ('scale' in patch) applyZoom();
   if ('multiMonitor' in patch) { buildDocks(); sendWindows(); }
-  if ('visibility' in patch || 'layout' in patch || 'snapEdge' in patch) { setupWorkArea(); updateDocks(); }
+  if ('visibility' in patch || 'layout' in patch || 'snapEdge' in patch || 'reserveSpace' in patch) { setupWorkArea(); updateDocks(); }
   return cfg;
 });
 ipcMain.handle('state', (e) => ({ ...S, primary: !!dockOf(e)?.primary, clips }));
