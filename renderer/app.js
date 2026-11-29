@@ -100,6 +100,7 @@ function setMode(m) {
 // opened on purpose (click, keys, drag) the panel stays until you click elsewhere or press Esc;
 // opened just by hovering the notch it closes again when the mouse leaves
 function openPanel(tab, how = 'click') {
+  api.log(`openPanel ${tab} ${how} (mode ${S.mode})`);
   api.popHide();
   if (S.mode !== 'panel') api.hold('sticky', how !== 'hover');
   if (tab) selectTab(tab);
@@ -108,6 +109,7 @@ function openPanel(tab, how = 'click') {
 let trimT = 0;
 function closePanel() {
   if (S.mode !== 'panel') return;
+  api.log('closePanel from ' + (new Error().stack.split('\n')[2] || '').trim());
   if (document.activeElement?.tagName === 'INPUT') document.activeElement.blur();
   setMode('bar');
   clearTimeout(trimT); trimT = setTimeout(api.trimMemory, 8000); // free the panel's images once it's been closed for a while

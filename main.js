@@ -192,7 +192,7 @@ function makeDock(ds, isPrimary) {
     if (d.primary) setupShell();
   });
   d.win.on('minimize', () => setTimeout(() => { d.win.restore(); d.win.showInactive(); }, 50)); // Win+D
-  d.win.on('blur', () => { if (panelDock === d && !trayHold && !holds.shelf && !holds.drag && Date.now() - openedAt > 800) closePanel(); });
+  d.win.on('blur', () => { if (panelDock === d && !trayHold && !holds.shelf && !holds.drag && Date.now() - openedAt > 800) closePanel('focus lost'); });
   return d;
 }
 // one dock per screen: rebuilt when a monitor is plugged in or removed
@@ -283,6 +283,7 @@ function setPanel(d, open) {
   if (was && was !== d) { was.win.setFocusable(false); updateDock(was); }
   d.win.setFocusable(open);
   safe(call('clickwatch', { on: open }));
+  log(`panel ${open ? 'opened' : 'closed'} (sticky ${holds.sticky}, shelf ${holds.shelf}, drag ${holds.drag})`);
   if (open && !holds.drag) {
     openedAt = Date.now();
     d.win.focus();
@@ -293,13 +294,13 @@ function setPanel(d, open) {
   }
   updateDock(d);
 }
-const closePanel = () => { if (panelDock) panelDock.win.webContents.send('closePanel'); };
+const closePanel = (why) => { if (!panelDock) return; log('panel closed: ' + (why || 'other')); panelDock.win.webContents.send('closePanel'); };
 // a click anywhere outside the open panel (and its popup) closes it, even if Nimbus never got the focus
 function outsideClick(pt) {
   if (!panelDock || holds.shelf || holds.drag || trayHold) return;
   const p = screen.screenToDipPoint(pt);
   if (inside(p, toScreen(panelDock, panelDock.rect), 2) || (W.pop?.isVisible() && inside(p, W.pop.getBounds(), 2))) return;
-  closePanel();
+  closePanel('click outside');
 }
 function pollCursor() {
   const p = screen.getCursorScreenPoint();
@@ -321,7 +322,7 @@ function pollCursor() {
     }
     if (panelDock === d) {
       if (over || overPop) { entered = true; trayHold = false; clearTimeout(closeT); closeT = null; }
-      else if (entered && !trayHold && !inputHold && !holds.sticky && !holds.shelf && !holds.drag && !closeT) closeT = setTimeout(() => { closeT = null; closePanel(); }, 700);
+      else if (entered && !trayHold && !inputHold && !holds.sticky && !holds.shelf && !holds.drag && !closeT) closeT = setTimeout(() => { closeT = null; closePanel('mouse left'); }, 700);
     }
   }
   if (popAnchor && popAutoHide && !overAny && !overPop) schedulePopHide();
