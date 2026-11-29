@@ -84,6 +84,9 @@ static class Commands {
       case "appbar": return Shell.AppBar((int)L(a, "left"), (int)L(a, "right"), (int)L(a, "bottom"), (int)L(a, "height"));
       case "appbarRemove": Shell.AppBarRemove(); return true;
       case "clickwatch": ClickWatch.On = B(a, "on"); return true;
+      case "osd": Live.Osd = B(a, "on"); return true;
+      case "meter": Live.MeterOn = B(a, "on"); return true;
+      case "winsnap": Live.Snap(L(a, "hwnd"), S(a, "where")); return true;
       case "dockzone": Watch.Zone = new[] { (int)L(a, "top"), (int)L(a, "left"), (int)L(a, "right") }; return true;
       case "minrects": Shell.SetMinRects(Arr(a, "hw"), Arr(a, "r"), Arr(a, "d")); return true;
       case "keys": Win.Keys(Arr(a, "vks").Select(x => (byte)x).ToArray()); return true;
@@ -383,6 +386,8 @@ static class Shell {
   [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, KbProcD fn, IntPtr mod, uint tid);
   [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern bool RegisterShellHookWindow(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetProp(IntPtr h, string name, IntPtr data);
+  static IntPtr band = IntPtr.Zero;
 
   static WndProcD wndProc; static WinEventD evProc; static KbProcD kbProc;
   static IntPtr me = IntPtr.Zero;
@@ -406,6 +411,11 @@ static class Shell {
     me = CreateWindowEx(0x8 | 0x80, "Shell_TrayWnd", "", unchecked((int)0x80000000), 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
     KeepOnTop();
     SetTimer(me, new IntPtr(1), 2000, IntPtr.Zero);
+    // ITaskbarList3 (progress on taskbar buttons) talks to the window named in the tray's "TaskbandHWND" property
+    var wb = new WNDCLASS { lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProc), hInstance = inst, lpszClassName = "MSTaskSwWClass" };
+    RegisterClass(ref wb);
+    band = CreateWindowEx(0x80, "MSTaskSwWClass", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+    if (band != IntPtr.Zero) SetProp(me, "TaskbandHWND", band);
     shellMsg = N.RegisterWindowMessage("SHELLHOOK");
     RegisterShellHookWindow(me);
     evProc = OnWinEvent;
@@ -427,7 +437,17 @@ static class Shell {
 
   static IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l) {
     if (m == 0x113) { if (!lowered) KeepOnTop(); Tray.Cleanup(); return IntPtr.Zero; }
-    if (shellMsg != 0 && m == shellMsg) return MinRect(w, l);
+    if (shellMsg != 0 && m == shellMsg) {
+      long code = w.ToInt64() & 0xFFFF;
+      if (code == 0x8006) Live.Attention(l.ToInt64(), true);                  // HSHELL_FLASH: the app wants attention
+      else if (code == 4 || code == 0x8004) Live.Attention(l.ToInt64(), false); // activated
+      return MinRect(w, l);
+    }
+    if (h == band && h != IntPtr.Zero) {
+      if (m == 0x400 + 64) Live.SetProgress(w.ToInt64(), -1, l.ToInt64()); // SetProgressValue
+      else if (m == 0x400 + 65) Live.SetProgress(w.ToInt64(), l.ToInt32(), -1); // SetProgressState
+      return IntPtr.Zero;
+    }
     if (m == 0x4A) {
       Tray.FromCopyData(l);
       IntPtr ex = Taskbar.Primary(), res;
@@ -451,6 +471,11 @@ static class Shell {
       int msg = w.ToInt32();
       bool down = msg == 0x100 || msg == 0x104, up = msg == 0x101 || msg == 0x105;
       bool isWin = k.vkCode == 0x5B || k.vkCode == 0x5C, digit = k.vkCode >= 0x31 && k.vkCode <= 0x39;
+      if ((k.flags & 0x10) == 0 && Live.Osd && k.vkCode >= 0xAD && k.vkCode <= 0xAF) {
+        // volume keys: Nimbus changes the volume and shows it, Windows' own pop-up doesn't appear
+        if (down) { uint vk = k.vkCode; ThreadPool.QueueUserWorkItem((_) => Live.VolumeKey(vk)); }
+        return new IntPtr(1);
+      }
       if ((k.flags & 0x10) == 0) {
         if (isWin && down) { if (!winDown) { winDown = true; winAlone = true; } }
         else if (winDown && digit) {
@@ -599,6 +624,104 @@ static class Tray {
 }
 
 // ---------------------------------------------------------------- watcher (windows, full screen, tray, keys)
+// ---------------------------------------------------------------- live state: attention, progress, volume, audio meter, snapping
+[Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioMeterInformation { int GetPeakValue(out float peak); }
+static class Live {
+  public static volatile bool Osd, MeterOn;
+  static readonly HashSet<long> attn = new HashSet<long>();
+  static readonly Dictionary<long, int[]> progress = new Dictionary<long, int[]>(); // hwnd → {state, value 0..1000}
+  static volatile int attnVer, progVer;
+  static int sentAttn = -1, sentProg = -1, lastVol = -1; static bool lastMute;
+
+  public static void Attention(long hw, bool on) {
+    lock (attn) { if (on ? attn.Add(hw) : attn.Remove(hw)) attnVer++; }
+  }
+  public static void SetProgress(long hw, int state, long value) {
+    lock (progress) {
+      int[] p; if (!progress.TryGetValue(hw, out p)) { p = new[] { 2, 0 }; progress[hw] = p; }
+      if (state >= 0) p[0] = state;
+      if (value >= 0) p[1] = (int)Math.Min(1000, value * 1000 / 0xFFFE);
+      if (p[0] == 0) progress.Remove(hw);
+      progVer++;
+    }
+  }
+  public static void VolumeKey(uint vk) {
+    try {
+      if (vk == 0xAD) Audio.Mute = !Audio.Mute;
+      else { float v = Audio.Volume + (vk == 0xAF ? .02f : -.02f); Audio.Volume = (float)Math.Round(Math.Max(0, Math.Min(1, v)) * 50) / 50; if (Audio.Mute) Audio.Mute = false; }
+    } catch (Exception e) { Program.Log("volume key: " + e.Message); }
+  }
+
+  // called by the watcher every 120 ms
+  public static void Tick(int tick) {
+    var fg = N.GetForegroundWindow().ToInt64();
+    lock (attn) { if (attn.RemoveWhere(h => h == fg || !N.IsWindow(new IntPtr(h))) > 0) attnVer++; }
+    if (attnVer != sentAttn) { sentAttn = attnVer; long[] a; lock (attn) a = attn.ToArray(); Program.Send(Watch.Ev("attention", a)); }
+    if (tick % 8 == 0) lock (progress) { foreach (var h in progress.Keys.Where(h => !N.IsWindow(new IntPtr(h))).ToList()) { progress.Remove(h); progVer++; } }
+    if (progVer != sentProg) {
+      sentProg = progVer; var list = new List<object>();
+      lock (progress) foreach (var kv in progress) list.Add(new Dictionary<string, object> { { "hwnd", kv.Key }, { "state", kv.Value[0] }, { "value", kv.Value[1] } });
+      Program.Send(Watch.Ev("progress", list));
+    }
+    if (tick % 2 == 0) {
+      try {
+        int v = (int)Math.Round(Audio.Volume * 100); bool m = Audio.Mute;
+        if (v != lastVol || m != lastMute) { bool first = lastVol < 0; lastVol = v; lastMute = m; if (!first) Program.Send(Watch.Ev("volume", new Dictionary<string, object> { { "vol", v }, { "mute", m } })); }
+      } catch { }
+    }
+  }
+
+  // level of what's playing, ~20 times a second while the dock shows a visualizer
+  public static void StartMeter() { var t = new Thread(MeterLoop); t.IsBackground = true; t.Start(); }
+  static void MeterLoop() {
+    IAudioMeterInformation meter = null; int fails = 0;
+    while (true) {
+      if (!MeterOn) { meter = null; Thread.Sleep(250); continue; }
+      try {
+        if (meter == null) { var iid = typeof(IAudioMeterInformation).GUID; object o; Marshal.ThrowExceptionForHR(Audio.Default().Activate(ref iid, 23, IntPtr.Zero, out o)); meter = (IAudioMeterInformation)o; }
+        float p; meter.GetPeakValue(out p);
+        Program.Send(Watch.Ev("peak", Math.Round(p, 3)));
+        fails = 0;
+      } catch { meter = null; if (++fails > 5) Thread.Sleep(2000); }
+      Thread.Sleep(50);
+    }
+  }
+
+  // snap a window: left / right half, maximize, or move it to the next screen
+  public static void Snap(long hw, string where) {
+    IntPtr h = new IntPtr(hw);
+    if (!N.IsWindow(h)) return;
+    bool wasMax = N.IsZoomed(h);
+    var mi = new N.MONITORINFO(); mi.cbSize = Marshal.SizeOf(mi);
+    N.GetMonitorInfo(N.MonitorFromWindow(h, 2), ref mi);
+    if (where == "max") { N.ShowWindow(h, 3); Win.ForceForeground(h); return; }
+    if (where == "next") {
+      var mons = new List<N.MONITORINFO>();
+      EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr m, IntPtr dc, ref RECT r, IntPtr d) => { var x = new N.MONITORINFO(); x.cbSize = Marshal.SizeOf(x); N.GetMonitorInfo(m, ref x); mons.Add(x); return true; }, IntPtr.Zero);
+      if (mons.Count < 2) return;
+      int i = mons.FindIndex(x => x.rcMonitor.left == mi.rcMonitor.left && x.rcMonitor.top == mi.rcMonitor.top);
+      var to = mons[(i + 1) % mons.Count];
+      N.ShowWindow(h, 9);
+      RECT wr; N.GetWindowRect(h, out wr);
+      int w = Math.Min(wr.right - wr.left, to.rcWork.right - to.rcWork.left), ht = Math.Min(wr.bottom - wr.top, to.rcWork.bottom - to.rcWork.top);
+      int x0 = to.rcWork.left + (wr.left - mi.rcWork.left) * (to.rcWork.right - to.rcWork.left - w) / Math.Max(1, mi.rcWork.right - mi.rcWork.left - w);
+      int y0 = to.rcWork.top + (wr.top - mi.rcWork.top) * (to.rcWork.bottom - to.rcWork.top - ht) / Math.Max(1, mi.rcWork.bottom - mi.rcWork.top - ht);
+      N.SetWindowPos(h, IntPtr.Zero, Math.Max(to.rcWork.left, x0), Math.Max(to.rcWork.top, y0), w, ht, 0x4 | 0x10);
+      if (wasMax) N.ShowWindow(h, 3);
+      Win.ForceForeground(h);
+      return;
+    }
+    var a = mi.rcWork; int half = (a.right - a.left) / 2;
+    N.ShowWindow(h, 9);
+    int left = where == "left" ? a.left : a.left + half;
+    N.SetWindowPos(h, IntPtr.Zero, left, a.top, half, a.bottom - a.top, 0x4 | 0x10);
+    Win.ForceForeground(h);
+  }
+  delegate bool MonEnum(IntPtr m, IntPtr dc, ref RECT r, IntPtr d);
+  [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonEnum cb, IntPtr d);
+}
+
 // mouse buttons pressed anywhere while a Nimbus panel is open, so a click outside closes it
 // (polled, not hooked: a low-level mouse hook can make the cursor stutter)
 static class ClickWatch {
@@ -620,6 +743,7 @@ static class Watch {
   public static int[] Zone;
   public static void Start() {
     ClickWatch.Start();
+    Live.StartMeter();
     var t = new Thread(Loop); t.IsBackground = true; t.Start();
   }
   static void Loop() {
@@ -637,6 +761,7 @@ static class Watch {
         if (Shell.AppKeySeq != appVer) { appVer = Shell.AppKeySeq; Program.Send(Ev("appkey", Shell.AppKey)); }
         string hk; while (Shell.HotKeys.TryDequeue(out hk)) Program.Send(Ev("winkey", hk));
         uint cs = N.GetClipboardSequenceNumber(); if (cs != clipSeq) { clipSeq = cs; Program.Send(Ev("clip", null)); }
+        Live.Tick(tick);
         if (++tick % 6 == 0) { string d = Json.Write(Desktops.State()); if (d != desk) { desk = d; Program.Send(Ev("desktops", new Json.Raw(d))); } }
       } catch (Exception e) { Program.Log("watch: " + e.Message); }
       Thread.Sleep(120);

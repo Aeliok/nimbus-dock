@@ -7,6 +7,10 @@ contextBridge.exposeInMainWorld('nimbus', {
   cfgGet: inv('cfg:get'),
   trimMemory: () => webFrame.clearCache(), // drops decoded images and other caches Chromium keeps around
   restart: inv('restart'),
+  stackList: inv('stack:list'),
+  isDir: inv('path:isdir'),
+  pickFolder: inv('folder:pick'),
+  filePeek: inv('file:peek'),
   cfgSet: inv('cfg:set'),
   state: inv('state'),
   helper: inv('helper'),

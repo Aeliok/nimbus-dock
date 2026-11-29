@@ -46,7 +46,7 @@ function loadConfig() {
   try { saved = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')); } catch { /* first run */ }
   cfg = {
     layout: 'floating', theme: 'nimbus', material: 'solid', visibility: 'smart', corners: 'rounded', scale: 1,
-    hideTaskbar: true, snapEdge: false, reserveSpace: false, autostart: true, nimbusBanners: true, city: '', wallFolder: app.getPath('pictures'),
+    hideTaskbar: true, snapEdge: false, reserveSpace: false, island: true, osd: true, stacks: [], autostart: true, nimbusBanners: true, city: '', wallFolder: app.getPath('pictures'),
     pinned: null, reminders: [], shelf: [], notifSeen: 0, dismissedNotifs: [], startUsage: {},
     multiMonitor: true, winKeys: true, accent: 'blue', icsUrls: [], clipPins: [],
     ...saved,
@@ -129,6 +129,18 @@ function onHelperEvent(ev, data) {
     case 'winkey': cursorDock()?.win.webContents.send('openPanel', { A: 'controls', N: 'notifs', V: 'clipboard' }[data]); break;
     case 'clip': readClipboard(); break;
     case 'desktops': S.desktops = data; broadcast('desktops', data); break;
+    case 'attention': {
+      // an app asks for attention: its icon bounces, and a dock hidden behind apps shows itself for a moment
+      const fresh = (data || []).some((h) => !(S.attention || []).includes(h));
+      S.attention = data || [];
+      broadcast('attention', S.attention);
+      const d = primary();
+      if (fresh && d) { d.revealUntil = Date.now() + 4000; updateDock(d); setTimeout(() => updateDock(d), 4100); }
+      break;
+    }
+    case 'progress': S.progress = data || []; broadcast('progress', S.progress); break;
+    case 'volume': primary()?.win.webContents.send('island:volume', data); break;
+    case 'peak': primary()?.win.webContents.send('peak', data); break;
   }
 }
 
@@ -255,7 +267,7 @@ function updateDock(d) {
   clearTimeout(d.fsT); d.fsT = null;
   if (!d.win.isVisible()) d.win.showInactive(); // the last frame was already empty: no flicker
   const auto = cfg.visibility === 'hover' || (cfg.visibility === 'smart' && d.primary && S.covered);
-  setHidden(d, !(open || d.hover || !auto || popDock === d));
+  setHidden(d, !(open || d.hover || !auto || popDock === d || Date.now() < (d.revealUntil || 0)));
 }
 
 // the panel closes on Esc, when Nimbus loses focus (not on the Shelf), or when the mouse leaves it if it was only opened by hovering
@@ -336,6 +348,7 @@ async function setupShell() {
   if (rep) log(rep);
   await safe(call('banners', { off: !!cfg.nimbusBanners }));
   await safe(call('hotkeys', { on: !!cfg.winKeys }));
+  await safe(call('osd', { on: cfg.island !== false && cfg.osd !== false }));
   await setupWorkArea();
 }
 
@@ -454,6 +467,7 @@ ipcMain.handle('cfg:set', async (_e, patch) => {
   if ('autostart' in patch && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!cfg.autostart });
   if ('nimbusBanners' in patch) safe(call('banners', { off: !!cfg.nimbusBanners }));
   if ('winKeys' in patch) safe(call('hotkeys', { on: !!cfg.winKeys }));
+  if ('island' in patch || 'osd' in patch) safe(call('osd', { on: cfg.island !== false && cfg.osd !== false }));
   if ('hideTaskbar' in patch) { const rep = await safe(call('taskbar', { show: !cfg.hideTaskbar })); if (rep) log(rep); placeDocks(); }
   if ('scale' in patch) applyZoom();
   if ('multiMonitor' in patch) { buildDocks(); sendWindows(); }
@@ -722,6 +736,28 @@ ipcMain.handle('open', (_e, target) => {
   return /^[a-z-]+:/i.test(target) && !/^[a-z]:\\/i.test(target) ? shell.openExternal(target) : shell.openPath(target);
 });
 ipcMain.handle('file:icon', (_e, p) => iconFor(p));
+// Stacks: the most recent files of a folder in the dock
+ipcMain.handle('stack:list', async (_e, dir) => {
+  const names = await fs.promises.readdir(dir).catch(() => []);
+  const items = await Promise.all(names.filter((n) => !/^(desktop\.ini|thumbs\.db)$/i.test(n) && !n.startsWith('~$')).map(async (n) => {
+    const p = path.join(dir, n), st = await fs.promises.stat(p).catch(() => null);
+    return st && { name: n, path: p, dir: st.isDirectory(), mtime: st.mtimeMs, size: st.size };
+  }));
+  return items.filter(Boolean).sort((a, b) => b.mtime - a.mtime).slice(0, 24);
+});
+ipcMain.handle('folder:pick', async () => { const r = await dialog.showOpenDialog({ properties: ['openDirectory'] }); return r.canceled ? '' : r.filePaths[0]; });
+ipcMain.handle('path:isdir', (_e, p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
+// Quick Look in the Shelf: what kind of preview a file gets, and the start of text files
+const PEEK = { image: /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i, video: /\.(mp4|webm|mov|mkv|m4v)$/i, audio: /\.(mp3|wav|ogg|flac|m4a|aac)$/i, text: /\.(txt|md|json|js|ts|css|html?|xml|csv|log|ini|cfg|yml|yaml|py|cs|cpp|c|h|java|bat|ps1|jsx|tsx|lua|srt)$/i };
+ipcMain.handle('file:peek', async (_e, p) => {
+  const st = await fs.promises.stat(p).catch(() => null);
+  if (!st) return null;
+  const kind = st.isDirectory() ? 'folder' : Object.keys(PEEK).find((k) => PEEK[k].test(p)) || 'other';
+  const out = { kind, size: st.size, mtime: st.mtimeMs, url: require('url').pathToFileURL(p).href };
+  if (kind === 'text') { const fh = await fs.promises.open(p, 'r'); const buf = Buffer.alloc(Math.min(st.size, 6000)); await fh.read(buf, 0, buf.length, 0); await fh.close(); out.text = buf.toString('utf8'); }
+  if (kind === 'folder') out.count = (await fs.promises.readdir(p).catch(() => [])).length;
+  return out;
+});
 ipcMain.handle('power', (_e, action, minutes) => {
   const cmds = { shutdown: 'shutdown /s /t 0', restart: 'shutdown /r /t 0', lock: 'rundll32.exe user32.dll,LockWorkStation', sleep: 'rundll32.exe powrprof.dll,SetSuspendState 0,1,0', logout: 'shutdown /l', schedule: `shutdown /s /t ${Math.round((minutes || 0) * 60)}`, cancel: 'shutdown /a' };
   if (cmds[action]) run(cmds[action]);

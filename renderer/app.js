@@ -157,7 +157,7 @@ for (const b of $$('.bar > button')) b.addEventListener('mouseenter', () => { if
 // mouse wheel: over an app it cycles its windows, over the rest of the dock it changes the volume
 let wheelAt = 0;
 for (const zone of [$('.bar'), $('.pdock')]) zone.addEventListener('wheel', (e) => {
-  const a = e.target.closest('.app');
+  const a = e.target.closest('.app:not(.stack)');
   if (a) {
     const wins = a._item.wins;
     if (wins.length < 1 || Date.now() - wheelAt < 220) return;
@@ -238,6 +238,7 @@ async function updateDock() {
     const it = items[i];
     a._item = it;
     a.classList.toggle('run', it.wins.length > 0);
+    if (typeof decorateApp === 'function') decorateApp(a, it);
     a.classList.toggle('multi', it.wins.length > 1);
     a.classList.toggle('active', it.wins.some((w) => w.active));
   }));
@@ -304,7 +305,7 @@ bar.addEventListener('drop', (e) => {
   if (!e.dataTransfer.types.includes('Files')) return;
   e.preventDefault(); springOff();
   $('#dock').classList.remove('drop');
-  addApps([...e.dataTransfer.files].map((f) => api.filePath(f)));
+  dropOnDock([...e.dataTransfer.files].map((f) => api.filePath(f)));
 });
 // files held over the dock (or the notch) for a moment open the Shelf, so you can drop them there
 let springT = 0;
@@ -368,7 +369,7 @@ const ACTIONS = [
 async function showAppMenu(a) {
   clearTimeout(hoverT); hoverFor = null;
   const it = a._item, anchor = anchorOf(a);
-  const data = { name: it.name, path: it.path, icon: iconCache.get(it.path) || '', pinned: it.pinned, hwnds: it.wins.map((w) => w.hwnd), recent: [], actions: [] };
+  const data = { name: it.name, path: it.path, icon: iconCache.get(it.path) || '', pinned: it.pinned, hwnds: it.wins.map((w) => w.hwnd), snapHw: (it.wins.find((w) => w.active) || it.wins[0])?.hwnd || 0, recent: [], actions: [] };
   api.popShow('menu', data, anchor, false);
   const info = await api.appsRecent(it.wins[0]?.exe || it.path).catch(() => null);
   if (!info) return;
@@ -1115,11 +1116,11 @@ function renderWalls(rebuild) {
 // ================================================================ shelf
 async function renderShelf() {
   const box = $('.shelf .items'), files = S.cfg.shelf;
-  if (!files.length) { box.innerHTML = '<div class="empty" style="width:100%">Trascina qui file o cartelle</div>'; return; }
+  if (!files.length) { box.innerHTML = '<div class="empty" style="width:100%">Drop files or folders here · Space previews</div>'; return; }
   const icons = await Promise.all(files.map((p) => api.fileIcon(p)));
   box.innerHTML = '';
   files.forEach((p, i) => {
-    const it = el(`<div class="sitem" draggable="true" title="${esc(p)}">${icons[i] ? `<img src="${icons[i]}" alt="">` : ico('folder', 16)}<span class="ellip">${esc(p.split('\\').pop())}</span><button class="x">${ico('x', 11)}</button></div>`);
+    const it = el(`<div class="sitem" draggable="true" data-path="${esc(p)}" title="${esc(p)} · Space: preview">${icons[i] ? `<img src="${icons[i]}" alt="">` : ico('folder', 16)}<span class="ellip">${esc(p.split('\\').pop())}</span><button class="x">${ico('x', 11)}</button></div>`);
     it.ondragstart = (e) => { e.preventDefault(); api.shelfDrag(p); };
     it.onclick = (e) => {
       if (e.target.closest('.x')) saveCfg({ shelf: S.cfg.shelf.filter((x) => x !== p) }).then(renderShelf);
@@ -1173,9 +1174,9 @@ function renderSettings() {
     <div class="grp"><span class="lbl">Scale</span>${seg('scale', [[0.9, '90%'], [1, '100%'], [1.15, '115%'], [1.3, '130%']])}</div>
     <div class="grp"><span class="lbl">Accent color</span>${seg('accent', [['blue', 'Blue'], ['wallpaper', 'From wallpaper']])}</div>
     <div class="grp"><span class="lbl">Weather city (empty = automatic)</span><input class="txt" data-city value="${esc(c.city)}" placeholder="E.g. Milan"></div>
-    <div class="sws">${sw('snapEdge', 'Snap the dock to the screen edge')}${sw('reserveSpace', 'Keep maximized windows above the dock')}${sw('hideTaskbar', 'Replace the Windows taskbar')}${sw('multiMonitor', 'A dock on every screen')}${sw('winKeys', 'Win+A, Win+N, Win+V open Nimbus')}${sw('autostart', 'Start with Windows')}${sw('nimbusBanners', 'Notifications in Nimbus popups')}</div>
+    <div class="sws">${sw('island', 'Dynamic Island (volume, timer, events, devices)')}${sw('osd', 'Replace the Windows volume pop-up')}${sw('snapEdge', 'Snap the dock to the screen edge')}${sw('reserveSpace', 'Keep maximized windows above the dock')}${sw('hideTaskbar', 'Replace the Windows taskbar')}${sw('multiMonitor', 'A dock on every screen')}${sw('winKeys', 'Win+A, Win+N, Win+V open Nimbus')}${sw('autostart', 'Start with Windows')}${sw('nimbusBanners', 'Notifications in Nimbus popups')}</div>
     <div class="grp wide"><span class="lbl">Google / Outlook calendars (secret iCal address, one per line)</span><textarea class="txt" data-ics rows="2" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics">${esc((c.icsUrls || []).join('\n'))}</textarea></div>
-    <div class="grp"><span class="lbl">Dock apps</span><div class="row"><button class="chip" data-addapp>+ Add app</button><span class="sub">or drag them onto the dock</span></div></div>
+    <div class="grp"><span class="lbl">Dock apps</span><div class="row"><button class="chip" data-addapp>+ Add app</button><button class="chip" data-addstack>+ Add folder</button><span class="sub">or drag them onto the dock</span></div></div>
     <div class="grp"><span class="lbl">Windows integration</span><div class="row"><span class="sub" data-hstat>…</span><button class="chip" data-hlog>Open log</button><button class="chip" data-restart>Restart</button><button class="chip" data-quit>Quit</button></div></div>
     <div class="grp"><span class="lbl">Updates</span><div class="row"><span class="sub" data-ustat>…</span><button class="chip" data-uact hidden></button></div></div>
     <div class="grp"><span class="lbl">Settings backup</span><div class="row"><button class="chip" data-cexp>Export</button><button class="chip" data-cimp>Import</button><span class="sub" data-cmsg></span></div></div>`;
@@ -1193,6 +1194,7 @@ function renderSettings() {
   city.addEventListener('change', () => saveCfg({ city: city.value.trim() }).then(() => loadWeather(true)));
   $('[data-addapp]').onclick = async () => { api.hold('input', true); addApps(await api.pickApps()); api.hold('input', false); };
   $('[data-quit]').onclick = () => api.quit();
+  $('[data-addstack]').onclick = () => addStackFolder();
   $('[data-restart]').onclick = () => api.restart();
   const ics = $('[data-ics]');
   ics.addEventListener('change', () => saveCfg({ icsUrls: ics.value.split(/\s+/).filter((u) => /^(https?|webcal):\/\//i.test(u)) }).then(loadEvents));
@@ -1507,6 +1509,7 @@ async function pollNotifs() {
     S.lastToastId = newest;
   }
   if (S.mode === 'panel' && S.tab === 'notifs') { renderNotifs(); markNotifsSeen(); }
+  updateDock(); // unread badges on the icons
 }
 function markNotifsSeen() {
   const newest = S.notifs.reduce((m, n) => Math.max(m, n.id), 0);
@@ -1704,7 +1707,7 @@ function parseICS(text, from, to) {
     if (line === 'END:VEVENT' && ev) {
       if (ev.start) {
         const dur = (ev.end ? ev.end.d - ev.start.d : 3600000);
-        const push = (d) => { if (d >= from && d <= to && !ev.ex.has(+d)) out.push({ title: ev.title || 'Evento', start: d, end: new Date(+d + dur), allDay: ev.start.allDay }); };
+        const push = (d) => { if (d >= from && d <= to && !ev.ex.has(+d)) out.push({ title: ev.title || 'Event', start: d, end: new Date(+d + dur), allDay: ev.start.allDay }); };
         if (ev.rrule) {
           const r = Object.fromEntries(ev.rrule.split(';').map((x) => x.split('=')));
           const step = +(r.INTERVAL || 1), until = r.UNTIL ? icsDate(r.UNTIL, '').d : to;

@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="island"><div class="isl-in"></div></div>
 <div id="shell" data-mode="bar">
   <div class="bg"><div class="art-tint"></div></div>
 
@@ -17,6 +18,7 @@
       <button class="dbtn" id="searchBtn" title="Search"></button>
       <div class="sep"></div>
       <div id="apps"></div>
+      <div id="stacks" hidden></div>
       <div class="sep"></div>
       <div id="desks"></div>
       <button class="dbtn" id="panelBtn" title="Panel"></button>
@@ -51,6 +53,7 @@
       <div id="body"></div>
       <div class="pdock">
         <div id="panelApps"></div>
+        <div id="panelStacks" hidden></div>
         <div class="sep"></div>
         <div id="panelDesks"></div>
         <div id="panelTray"></div>
@@ -61,5 +64,6 @@
 </div>
 <script src="common.js"></script>
 <script src="app.js"></script>
+<script src="live.js"></script>
 </body>
 </html>

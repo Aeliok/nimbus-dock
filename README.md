@@ -13,6 +13,9 @@ A custom dock that replaces the Windows taskbar.
   - Home, Music with synced lyrics, Controls, System (CPU, GPU, RAM, disk, network);
   - Calendar with reminders and Google/Outlook calendars, Weather, Wallpapers;
   - Clipboard and emoji, Notifications, Shelf, Power, Settings.
+- **Dynamic Island:** volume (replaces the Windows pop-up), timer, upcoming events, Bluetooth devices and new tracks.
+- **Dock icons:** bounce when an app asks for attention, unread badges, progress bars; Stacks (folders in the dock); window snapping from the app menu.
+- **Shelf:** Quick Look with Space; holding files over the dock opens it.
 - **Themes:** Nimbus (OLED black), Dark glass and Light glass.
 - **Materials:** Solid, Smoked glass and Album art.
 - **Windows integration:**

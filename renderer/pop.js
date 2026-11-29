@@ -24,9 +24,24 @@ function render() {
     pop.innerHTML = `<div class="popbox menu">
       ${data.recent?.length ? `<div class="mh">Recent</div>${data.recent.map((f, i) => `<button data-file="${i}" title="${esc(f.path)}">${ico('file', 13)}<span class="ellip">${esc(f.name)}</span></button>`).join('')}<hr>` : ''}
       ${data.actions?.length ? `${data.actions.map(([label], i) => `<button data-run="${i}">${ico('zap', 13)}${esc(label)}</button>`).join('')}<hr>` : ''}
+      ${data.snapHw ? `<div class="snaps">${[['left', 'snapl', 'Left half'], ['right', 'snapr', 'Right half'], ['max', 'snapmax', 'Maximize'], ['next', 'snapnext', 'Other screen']].map(([w, i, t]) => `<button data-snap="${w}" title="${t}">${ico(i, 15)}</button>`).join('')}</div><hr>` : ''}
       <button data-act="new">${ico('plus', 13)}${n ? 'New window' : 'Open'}</button>
       <button data-act="pin">${ico('pin', 13)}${data.pinned ? 'Unpin from dock' : 'Pin to dock'}</button>
       ${n ? `<button class="danger" data-act="close">${ico('x', 13)}${n > 1 ? `Close all windows (${n})` : 'Close window'}</button>` : ''}</div>`;
+  } else if (kind === 'stack') {
+    pop.innerHTML = `<div class="popbox stackp">
+      <div class="row stk-h"><b class="ellip grow">${esc(data.name)}</b><button class="chip" data-sopen>${ico('folder', 12)} Open</button><button class="chip" data-sremove title="Remove from the dock">${ico('x', 12)}</button></div>
+      <div class="stk-grid">${data.items.length ? data.items.map((f, i) => `<button class="stk" data-si="${i}" draggable="true" title="${esc(f.name)}">${f.icon ? `<img src="${f.icon}" alt="">` : ico('file', 22)}<span>${esc(f.name)}</span></button>`).join('') : '<div class="sub">Empty folder</div>'}</div></div>`;
+  } else if (kind === 'peek') {
+    const d = data, size = d.kind === 'folder' ? `${d.count} items` : fmtSize(d.size);
+    const body = d.kind === 'image' ? `<img src="${esc(d.url)}" alt="">`
+      : d.kind === 'video' ? `<video src="${esc(d.url)}" autoplay muted loop playsinline></video>`
+      : d.kind === 'audio' ? `<div class="pk-ic">${d.icon ? `<img src="${d.icon}" alt="">` : ''}</div><audio src="${esc(d.url)}" controls autoplay></audio>`
+      : d.kind === 'text' ? `<pre>${esc(d.text)}</pre>`
+      : `<div class="pk-ic">${d.icon ? `<img src="${d.icon}" alt="">` : ico('file', 40)}</div>`;
+    pop.innerHTML = `<div class="popbox peekp kind-${d.kind}"><div class="pk-body">${body}</div>
+      <div class="row pk-f"><b class="ellip grow">${esc(d.name)}</b><span class="sub">${size}</span><button class="chip" data-popen>Open</button></div></div>`;
+    $$('img, video', pop).forEach((m) => m.addEventListener(m.tagName === 'IMG' ? 'load' : 'loadedmetadata', force));
   } else if (kind === 'tray') {
     const cols = Math.min(Math.max(data.length, 1), 6);
     pop.innerHTML = `<div class="popbox trayg" style="grid-template-columns:repeat(${cols}, 32px)">${data.map((t) => `<button class="ti" data-id="${esc(t.id)}" title="${esc(t.tip)}"><img src="${t.icon}" alt=""></button>`).join('')}</div>`;
@@ -68,6 +83,13 @@ pop.addEventListener('click', (e) => {
     api.popHide();
     return;
   }
+  const sn = e.target.closest('[data-snap]');
+  if (sn) { api.helper('winsnap', { hwnd: data.snapHw, where: sn.dataset.snap }); api.popHide(); return; }
+  const si = e.target.closest('[data-si]');
+  if (si) { api.open(data.items[+si.dataset.si].path); api.popHide(); return; }
+  if (e.target.closest('[data-sopen]')) { api.open(data.path); api.popHide(); return; }
+  if (e.target.closest('[data-sremove]')) { api.cfgSet({ stacks: (cfg.stacks || []).filter((x) => x !== data.path) }); api.popHide(); return; }
+  if (e.target.closest('[data-popen]')) { api.open(data.path); api.popHide(); return; }
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act) {
     if (act === 'new') api.launch(data.path);
@@ -90,6 +112,9 @@ pop.addEventListener('contextmenu', (e) => {
   const t = e.target.closest('.ti');
   if (t) api.helper('trayclick', { id: t.dataset.id, button: 'right' });
 });
+// files in a Stack can be dragged out (into Explorer, After Effects, a chat…)
+pop.addEventListener('dragstart', (e) => { const s = e.target.closest('[data-si]'); if (s) { e.preventDefault(); api.shelfDrag(data.items[+s.dataset.si].path); } });
+function fmtSize(b) { return b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : b < 1073741824 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1073741824).toFixed(2) + ' GB'; }
 // menus and tray (which don't auto-close) close if the mouse stays away for a while
 document.addEventListener('mouseleave', () => { clearTimeout(leaveT); leaveT = setTimeout(() => api.popHide(), 2500); });
 document.addEventListener('mouseenter', () => clearTimeout(leaveT));
