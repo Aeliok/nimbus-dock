@@ -400,7 +400,8 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
   --spec: inset 1.5px 1.5px 1px -1px rgba(255, 255, 255, .6), inset -1.5px -1.5px 1px -1px rgba(255, 255, 255, .32), inset 0 0 22px rgba(255, 255, 255, .045);
   --spec-sm: inset 1px 1px .5px -.5px rgba(255, 255, 255, .45), inset -1px -1px .5px -.5px rgba(255, 255, 255, .2);
   --rim: var(--spec-sm);
-  --tint: rgba(0, 0, 0, .45);
+  --tint: rgba(10, 10, 14, .1);
+  --fg: #fff; --dim: rgba(255, 255, 255, .82); --faint: rgba(255, 255, 255, .62);
   font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
 }
 /* Liquid glass: the wallpaper behind the dock, blurred (::before), then a tint, a soft top sheen and specular light (::after).
@@ -410,16 +411,22 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
 .theme-glass .bg.wallglass::before {
   content: ""; position: absolute; inset: -40px; pointer-events: none;
   background: var(--wall) var(--gx, 0) var(--gy, 0) / var(--gw, 100%) var(--gh, 100%) no-repeat;
-  filter: blur(22px) saturate(1.8);
+  filter: blur(9px) saturate(1.7) brightness(1.04);
 }
 .theme-glass .bg::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-  background: linear-gradient(180deg, rgba(255, 255, 255, .1), rgba(255, 255, 255, 0) 32%), var(--tint);
-  box-shadow: var(--spec);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .14), rgba(255, 255, 255, 0) 30%), var(--tint);
+  box-shadow: inset 1.5px 1.5px 1px -1px rgba(255, 255, 255, .9), inset -1.5px -1.5px 1px -1px rgba(255, 255, 255, .55), inset 0 0 0 .5px rgba(255, 255, 255, .16), inset 0 0 26px rgba(255, 255, 255, .07);
 }
-.theme-glass.material-solid { --tint: rgba(0, 0, 0, .66); }
-.theme-glass.material-album { --tint: rgba(0, 0, 0, .34); }
-.theme-glass .card { border-radius: 26px; background: rgba(255, 255, 255, .06); box-shadow: var(--spec); }
+/* the background shows through a lot: text gets a soft shadow to stay readable on any wallpaper */
+.theme-glass .face { text-shadow: 0 1px 2px rgba(0, 0, 0, .4); }
+.theme-glass.material-solid { --tint: rgba(0, 0, 0, .38); }
+.theme-glass.material-album { --tint: rgba(10, 10, 14, .1); }
+.theme-glass #shell { box-shadow: 0 10px 34px rgba(0, 0, 0, .28); }
+.theme-glass .card { border-radius: 0; background: transparent; box-shadow: none; }
+/* a single sheet of glass: sections are divided by thin lines instead of boxes */
+.theme-glass .card + .card { box-shadow: -1px 0 0 rgba(255, 255, 255, .14); }
+.theme-glass .pdock { background: rgba(255, 255, 255, .08) !important; box-shadow: var(--spec-sm); }
 .theme-glass .tile, .theme-glass .net, .theme-glass .chip, .theme-glass .txt, .theme-glass .seg, .theme-glass .seg button, .theme-glass .stepper,
 .theme-glass .dclock { border-radius: 999px; }
 .theme-glass .tile, .theme-glass .net, .theme-glass .txt, .theme-glass .seg, .theme-glass .stepper, .theme-glass .chip {
@@ -445,12 +452,14 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
   --card: rgba(255, 255, 255, .42); --card-hi: rgba(255, 255, 255, .7); --line: rgba(0, 0, 0, .08);
   --fill: #0a84ff;
 }
-.theme-glasslight { --tint: rgba(255, 255, 255, .42); --spec: inset 1.5px 1.5px 1px -1px rgba(255, 255, 255, .95), inset -1.5px -1.5px 1px -1px rgba(255, 255, 255, .6), inset 0 0 22px rgba(255, 255, 255, .2); --spec-sm: inset 1px 1px .5px -.5px rgba(255, 255, 255, .95), inset -1px -1px .5px -.5px rgba(255, 255, 255, .5); }
+.theme-glasslight { --tint: rgba(255, 255, 255, .26); --spec: inset 1.5px 1.5px 1px -1px rgba(255, 255, 255, .95), inset -1.5px -1.5px 1px -1px rgba(255, 255, 255, .6), inset 0 0 22px rgba(255, 255, 255, .2); --spec-sm: inset 1px 1px .5px -.5px rgba(255, 255, 255, .95), inset -1px -1px .5px -.5px rgba(255, 255, 255, .5); }
 .theme-glasslight .bg { background: rgba(236, 239, 245, .85) !important; }
 .theme-glasslight .bg.wallglass::before { filter: blur(22px) saturate(1.5) brightness(1.08); }
-.theme-glasslight.material-solid { --tint: rgba(244, 246, 250, .82); }
-.theme-glasslight.material-album { --tint: rgba(255, 255, 255, .3); }
-.theme-glasslight .card { background: rgba(255, 255, 255, .32); }
+.theme-glasslight.material-solid { --tint: rgba(244, 246, 250, .6); }
+.theme-glasslight.material-album { --tint: rgba(255, 255, 255, .22); }
+.theme-glasslight .face { text-shadow: 0 1px 2px rgba(255, 255, 255, .5); }
+.theme-glasslight .card { background: transparent; }
+.theme-glasslight .card + .card { box-shadow: -1px 0 0 rgba(0, 0, 0, .1); }
 .theme-glasslight .tog, .theme-glasslight .pwb .c { background: rgba(255, 255, 255, .45); }
 .theme-glasslight .tabs button.on, .theme-glasslight .seg button.on { background: rgba(255, 255, 255, .85); }
 .theme-glasslight .meter, .theme-glasslight .prog, .theme-glasslight .sw { background: rgba(0, 0, 0, .1); }
