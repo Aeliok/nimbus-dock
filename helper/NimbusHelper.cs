@@ -1,8 +1,8 @@
-// NimbusHelper — integrazione nativa di Nimbus con Windows.
-// Eseguibile per .NET Framework 4 (incluso in Windows 10/11). Protocollo: righe JSON su stdin/stdout.
-//   comando  {id, cmd, args}     risposta {id, ok, data | error}
-//   evento   {event, data}       (media, windows, tray, fullscreen, covered, startkey, appkey)
-// Quando Nimbus si chiude (stdin chiuso) ripristina sempre barra di Windows e banner delle notifiche.
+// NimbusHelper — Nimbus's native integration with Windows.
+// Executable for .NET Framework 4 (included in Windows 10/11). Protocol: JSON lines over stdin/stdout.
+//   command  {id, cmd, args}     reply {id, ok, data | error}
+//   event    {event, data}       (media, windows, tray, fullscreen, covered, startkey, appkey, winkey, clip, desktops)
+// When Nimbus exits (stdin closed) it always restores the Windows taskbar and notification banners.
 #pragma warning disable 649, 169
 using System;
 using System.Collections;
@@ -41,24 +41,24 @@ static class Program {
       var msg = Json.Parse(line) as Dictionary<string, object>;
       if (msg != null) exec.Post(() => Commands.Run(msg));
     }
-    // Nimbus chiuso (anche per un crash): tutto torna come prima
+    // Nimbus closed (even after a crash): everything goes back to how it was
     try { Banners.Restore(); } catch { }
     try { Taskbar.Show(); } catch { }
     try { Shell.AppBarRemove(); } catch { }
   }
 }
 
-// Esegue i comandi in ordine su un thread STA (necessario per le API COM della shell)
+// Runs commands in order on an STA thread (required by the shell COM APIs)
 class StaQueue {
   readonly BlockingCollection<Action> q = new BlockingCollection<Action>();
   public StaQueue() {
-    var t = new Thread(() => { foreach (var a in q.GetConsumingEnumerable()) { try { a(); } catch (Exception e) { Program.Log("errore: " + e.Message); } } });
+    var t = new Thread(() => { foreach (var a in q.GetConsumingEnumerable()) { try { a(); } catch (Exception e) { Program.Log("error: " + e.Message); } } });
     t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start();
   }
   public void Post(Action a) { q.Add(a); }
 }
 
-// ---------------------------------------------------------------- comandi
+// ---------------------------------------------------------------- commands
 static class Commands {
   public static void Run(Dictionary<string, object> msg) {
     object id = msg.ContainsKey("id") ? msg["id"] : null;
@@ -195,13 +195,13 @@ static class N {
   }
 }
 
-// ---------------------------------------------------------------- finestre
+// ---------------------------------------------------------------- windows
 public class WinInfo { public long hwnd { get; set; } public string title { get; set; } public string exe { get; set; } public bool min { get; set; } public bool active { get; set; } public int mx { get; set; } public int my { get; set; } }
 
 static class Win {
   public static long LastFg;
   public static string SelfExe = "";
-  // le finestre di Nimbus (dock, flyout, popup) non sono app dell'utente
+  // Nimbus's own windows (docks, popups) are not user apps
   public static bool Ours(IntPtr h) {
     if (h.ToInt64() == Shell.Self) return true;
     if (SelfExe.Length == 0) return false;
@@ -212,7 +212,7 @@ static class Win {
     IntPtr h = N.GetForegroundWindow();
     if (h != IntPtr.Zero && !Ours(h)) LastFg = h.ToInt64();
   }
-  // Le stesse finestre che mostra la barra di Windows (regole di Alt+Tab)
+  // The same windows the Windows taskbar shows (Alt+Tab rules)
   public static List<WinInfo> List() {
     var list = new List<WinInfo>();
     N.EnumWindows((h, l) => {
@@ -234,7 +234,7 @@ static class Win {
         }, IntPtr.Zero);
       }
       var t = new StringBuilder(len + 1); N.GetWindowText(h, t, len + 1);
-      // angolo del monitor su cui si trova la finestra (anche se ridotta a icona): serve per i dock su più schermi
+      // corner of the monitor the window is on (even when minimized): used by the multi-screen docks
       var mi = new N.MONITORINFO(); mi.cbSize = Marshal.SizeOf(mi);
       N.GetMonitorInfo(N.MonitorFromWindow(h, 2), ref mi);
       list.Add(new WinInfo { hwnd = h.ToInt64(), title = t.ToString(), exe = exe, min = N.IsIconic(h), active = h.ToInt64() == LastFg, mx = mi.rcMonitor.left, my = mi.rcMonitor.top });
@@ -254,12 +254,12 @@ static class Win {
       N.SetForegroundWindow(h);
     }
   }
-  // chiuso il pannello: torna in primo piano l'ultima app usata (se il focus è rimasto a Nimbus)
+  // panel closed: bring back the last used app (if focus stayed on Nimbus)
   public static void Refocus() {
     IntPtr fg = N.GetForegroundWindow();
     if ((fg == IntPtr.Zero || Ours(fg)) && LastFg != 0 && N.IsWindowVisible(new IntPtr(LastFg)) && !N.IsIconic(new IntPtr(LastFg))) ForceForeground(new IntPtr(LastFg));
   }
-  // clic sull'icona: in primo piano, ripristina se ridotta, riduce se è già attiva
+  // icon click: bring to front, restore if minimized, minimize if already active
   public static void Activate(long hw, bool toggle) {
     IntPtr h = new IntPtr(hw);
     if (N.IsIconic(h)) { N.ShowWindow(h, 9); ForceForeground(h); }
@@ -281,7 +281,7 @@ static class Win {
     if (!N.GetMonitorInfo(N.MonitorFromWindow(h, 2), ref mi)) return false;
     return r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
   }
-  // finestra massimizzata in primo piano che copre la zona del dock
+  // maximized foreground window covering the dock zone
   public static bool Covers(int[] zone) {
     IntPtr h = N.GetForegroundWindow();
     if (zone == null || h == IntPtr.Zero || Ours(h) || !N.IsWindowVisible(h) || !N.IsZoomed(h)) return false;
@@ -290,7 +290,7 @@ static class Win {
   }
 }
 
-// ---------------------------------------------------------------- barra di Windows
+// ---------------------------------------------------------------- Windows taskbar
 static class Taskbar {
   [StructLayout(LayoutKind.Sequential)] public struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public RECT rc; public IntPtr lParam; }
   [DllImport("shell32.dll")] public static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA d);
@@ -299,7 +299,7 @@ static class Taskbar {
   public static volatile bool Hidden;
   static int prevState = -1;
 
-  // la barra vera di Explorer (Nimbus registra una sua Shell_TrayWnd per la tray)
+  // Explorer's real taskbar (Nimbus registers its own Shell_TrayWnd for the tray)
   public static IntPtr Primary() {
     IntPtr h = IntPtr.Zero; uint me = N.GetCurrentProcessId();
     while ((h = N.FindWindowEx(IntPtr.Zero, h, "Shell_TrayWnd", null)) != IntPtr.Zero) {
@@ -332,7 +332,7 @@ static class Taskbar {
   public static void Hide() {
     if (!Hidden) {
       prevState = State();
-      // "nascondi automaticamente": la barra non occupa spazio. Explorer lo applica solo con la barra visibile.
+      // "auto-hide": the taskbar takes no space. Explorer only applies it while the taskbar is visible.
       Visible(true); SetState(1); Thread.Sleep(600);
     }
     Hidden = true;
@@ -350,13 +350,13 @@ static class Taskbar {
   }
   public static string Report() {
     var r = new RECT(); SpiRect(0x30, 0, ref r, 0);
-    string s = "barra: stato=" + State() + " area di lavoro=" + r.left + "," + r.top + "," + r.right + "," + r.bottom;
+    string s = "taskbar: state=" + State() + " work area=" + r.left + "," + r.top + "," + r.right + "," + r.bottom;
     Program.Log(s);
     return s;
   }
 }
 
-// ---------------------------------------------------------------- shell: tray host, appbar, hook tastiera, minimize
+// ---------------------------------------------------------------- shell: tray host, appbar, keyboard hook, minimize
 public class TrayIcon { public string id { get; set; } public string tip { get; set; } public string icon { get; set; } }
 
 static class Shell {
@@ -407,16 +407,16 @@ static class Shell {
     shellMsg = N.RegisterWindowMessage("SHELLHOOK");
     RegisterShellHookWindow(me);
     evProc = OnWinEvent;
-    SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, evProc, 0, 0, 0x2); // finestra mostrata
-    SetWinEventHook(0x0003, 0x0003, IntPtr.Zero, evProc, 0, 0, 0x2); // cambio primo piano
+    SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, evProc, 0, 0, 0x2); // window shown
+    SetWinEventHook(0x0003, 0x0003, IntPtr.Zero, evProc, 0, 0, 0x2); // foreground change
     kbProc = KbHook;
     SetWindowsHookEx(13, kbProc, inst, 0);
-    // le app registrano di nuovo le icone della tray: ora le riceviamo noi (e le inoltriamo a Explorer)
+    // apps register their tray icons again: now we receive them (and forward them to Explorer)
     N.PostMessage(new IntPtr(0xffff), N.RegisterWindowMessage("TaskbarCreated"), IntPtr.Zero, IntPtr.Zero);
     MSG m;
     while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref m); DispatchMessage(ref m); }
   }
-  // Shell_NotifyIcon e SHAppBarMessage vanno alla prima Shell_TrayWnd in ordine Z
+  // Shell_NotifyIcon and SHAppBarMessage go to the first Shell_TrayWnd in Z order
   static void KeepOnTop() { N.SetWindowPos(me, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10); }
   public static void ToExplorer(Action a) {
     if (me != IntPtr.Zero) { lowered = true; N.SetWindowPos(me, new IntPtr(1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10); }
@@ -441,7 +441,7 @@ static class Shell {
     Taskbar.KeepHidden();
   }
 
-  // tasto Windows da solo → Start di Nimbus; Win+1…9 → app del dock; Win+A/N/V → pannelli. Le altre combinazioni passano a Windows.
+  // Windows key alone → Nimbus Start; Win+1…9 → dock apps; Win+A/N/V → panels. Other combinations go to Windows.
   static bool winDown, winAlone;
   static IntPtr KbHook(int code, IntPtr w, IntPtr l) {
     if (code >= 0 && Taskbar.Hidden) {
@@ -457,7 +457,7 @@ static class Shell {
           return new IntPtr(1);
         }
         else if (winDown && HotKeysOn && hot.ContainsKey(k.vkCode) && !Mods()) {
-          // Win+A, Win+N, Win+V aprono i pannelli di Nimbus (Controlli, Notifiche, Appunti)
+          // Win+A, Win+N, Win+V open Nimbus panels (Controls, Notifications, Clipboard)
           winAlone = false;
           if (down) { Mask(); HotKeys.Enqueue(hot[k.vkCode]); }
           return new IntPtr(1);
@@ -471,10 +471,10 @@ static class Shell {
     }
     return CallNextHookEx(IntPtr.Zero, code, w, l);
   }
-  // un tasto neutro: Windows vede una combinazione e non apre il suo Start
+  // a neutral key: Windows sees a combination and doesn't open its own Start
   static void Mask() { N.keybd_event(0xE8, 0, 0, UIntPtr.Zero); N.keybd_event(0xE8, 0, 2, UIntPtr.Zero); }
 
-  // animazione di riduzione a icona verso l'icona dell'app nel dock
+  // minimize animation towards the app's icon in the dock
   static readonly Dictionary<long, RECT> minRects = new Dictionary<long, RECT>();
   static RECT defRect; static bool hasDef;
   public static void SetMinRects(long[] hws, long[] r, long[] d) {
@@ -497,7 +497,7 @@ static class Shell {
     return new IntPtr(1);
   }
 
-  // fascia riservata in basso (come la taskbar): le finestre massimizzate si fermano sopra il dock
+  // reserved band at the bottom (like the taskbar): maximized windows stop above the dock
   static bool appbar;
   public static object AppBar(int left, int right, int bottom, int height) {
     var d = new Taskbar.APPBARDATA(); d.cbSize = Marshal.SizeOf(d); d.hWnd = new IntPtr(Self); d.uCallbackMessage = 0x8000 + 77;
@@ -518,7 +518,7 @@ static class Shell {
   }
 }
 
-// ---------------------------------------------------------------- tray (area di notifica)
+// ---------------------------------------------------------------- tray (notification area)
 static class Tray {
   struct COPYDATASTRUCT { public IntPtr dwData; public int cbData; public IntPtr lpData; }
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -578,7 +578,7 @@ static class Tray {
   public static List<TrayIcon> List() {
     List<KeyValuePair<string, Item>> snap;
     lock (items) snap = items.Where(kv => !kv.Value.hidden && kv.Value.icon != null).ToList();
-    // icona nitida dell'eseguibile quando c'è (quella della tray è di solito 16 px); non per i processi di sistema
+    // sharp executable icon when available (the tray one is usually 16 px); not for system processes
     return snap.Select(kv => new TrayIcon { id = kv.Key, tip = kv.Value.tip, icon = Icons.ForProcess(kv.Value.pid) ?? kv.Value.icon }).ToList();
   }
   public static void Click(string id, string button) {
@@ -596,7 +596,7 @@ static class Tray {
   }
 }
 
-// ---------------------------------------------------------------- watcher (finestre, schermo intero, tray, tasti)
+// ---------------------------------------------------------------- watcher (windows, full screen, tray, keys)
 static class Watch {
   public static int[] Zone;
   public static void Start() {
@@ -625,7 +625,7 @@ static class Watch {
   public static Dictionary<string, object> Ev(string name, object data) { return new Dictionary<string, object> { { "event", name }, { "data", data } }; }
 }
 
-// ---------------------------------------------------------------- icone
+// ---------------------------------------------------------------- icons
 static class Icons {
   [StructLayout(LayoutKind.Sequential)] struct SIZE { public int cx, cy; }
   [StructLayout(LayoutKind.Sequential)] struct BITMAP { public int bmType, bmWidth, bmHeight, bmWidthBytes; public ushort bmPlanes, bmBitsPixel; public IntPtr bmBits; }
@@ -647,7 +647,7 @@ static class Icons {
   public static string FromHandle(IntPtr h) {
     try { using (var ic = Icon.FromHandle(h)) using (var b = ic.ToBitmap()) return Png(b); } catch { return null; }
   }
-  // .exe: estratta dalle risorse alla dimensione esatta (nitida); altrimenti dalla shell (collegamenti, app Store)
+  // .exe: extracted from resources at the exact size (sharp); otherwise from the shell (shortcuts, Store apps)
   public static string Best(string path, int size) {
     if (path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(path)) {
       var s = Extract(path, size); if (s != null) return s;
@@ -687,7 +687,7 @@ static class Icons {
   }
 }
 
-// ---------------------------------------------------------------- Start (app della shell, anche Store)
+// ---------------------------------------------------------------- Start (shell apps, Store included)
 public class StartApp { public string name { get; set; } public string id { get; set; } }
 static class Start {
   public static List<StartApp> List() {
@@ -705,7 +705,7 @@ static class Start {
   }
 }
 
-// ---------------------------------------------------------------- WinRT senza riferimenti (riflessione)
+// ---------------------------------------------------------------- WinRT without references (reflection)
 static class WinRT {
   static readonly MethodInfo asTaskOp = Type.GetType("System.WindowsRuntimeSystemExtensions, System.Runtime.WindowsRuntime, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089")
     .GetMethods().First(m => m.Name == "AsTask" && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType.Name == "IAsyncOperation`1");
@@ -722,7 +722,7 @@ static class WinRT {
   public static object Get(object o, string name) { return o.GetType().GetProperty(name).GetValue(o, null); }
 }
 
-// ---------------------------------------------------------------- media (controlli multimediali di Windows)
+// ---------------------------------------------------------------- media (Windows media controls)
 static class Media {
   static Type mgrType, propsType, streamType;
   static object mgr;
@@ -777,7 +777,7 @@ static class Media {
     if (changed) d["thumb"] = thumb;
     return d;
   }
-  // copertina: lo stream WinRT letto come stream .NET
+  // cover art: the WinRT stream read as a .NET stream
   static string Thumb(object reference) {
     if (reference == null) return null;
     try {
@@ -791,7 +791,7 @@ static class Media {
         string ct = Convert.ToString(WinRT.Get(st, "ContentType"));
         return "data:" + (ct.Length > 0 ? ct : "image/jpeg") + ";base64," + Convert.ToBase64String(ms.ToArray());
       }
-    } catch (Exception e) { Program.Log("copertina non letta: " + e.Message); return null; }
+    } catch (Exception e) { Program.Log("cover art not read: " + e.Message); return null; }
   }
   public static bool Action(string action, double value) {
     object s = Session();
@@ -808,7 +808,7 @@ static class Media {
         break;
       }
       case "repeat": {
-        // Nessuna → Tutte → Brano → Nessuna
+        // None → List → Track → None
         object pi = WinRT.Call(s, "GetPlaybackInfo");
         string cur = Convert.ToString(WinRT.Get(pi, "AutoRepeatMode"));
         Type mode = WinRT.T("Windows.Media.MediaPlaybackAutoRepeatMode", "Windows.Media");
@@ -851,7 +851,7 @@ static class Radios {
   }
 }
 
-// ---------------------------------------------------------------- audio: volume, uscite, volume per app
+// ---------------------------------------------------------------- audio: volume, outputs, per-app volume
 [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioEndpointVolume {
   int f(); int g(); int h(); int i();
@@ -972,19 +972,19 @@ static class Mixer {
   public static void SetMute(uint pid, bool m) { var g = Guid.Empty; foreach (var kv in All(null)) if (kv.Key == pid) kv.Value.SetMute(m, ref g); }
 }
 
-// ---------------------------------------------------------------- tema chiaro/scuro di Windows
+// ---------------------------------------------------------------- Windows light/dark theme
 static class Theme {
   const string Key = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
   public static bool Dark {
     get { using (var k = Registry.CurrentUser.OpenSubKey(Key)) return k != null && Convert.ToInt32(k.GetValue("AppsUseLightTheme", 1)) == 0; }
     set {
       using (var k = Registry.CurrentUser.CreateSubKey(Key)) { k.SetValue("AppsUseLightTheme", value ? 0 : 1, RegistryValueKind.DWord); k.SetValue("SystemUsesLightTheme", value ? 0 : 1, RegistryValueKind.DWord); }
-      Sys.Broadcast("ImmersiveColorSet"); // le app aperte cambiano tema subito
+      Sys.Broadcast("ImmersiveColorSet"); // open apps switch theme right away
     }
   }
 }
 
-// ---------------------------------------------------------------- sistema: statistiche, luminosità, sfondo
+// ---------------------------------------------------------------- system: stats, brightness, wallpaper
 static class Sys {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, string l, uint flags, uint timeout, out IntPtr res);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SystemParametersInfo(int action, int param, string value, int winIni);
@@ -1004,7 +1004,7 @@ static class Sys {
       { "gpu", Gpu.Usage }, { "vramUsed", Gpu.VramUsed }, { "vramTotal", Gpu.VramTotal } };
   }
 
-  // luminosità via WMI (solo schermi che la supportano, es. portatili); null se non disponibile
+  // brightness via WMI (only screens that support it, e.g. laptops); null if unavailable
   static object Wmi(string query) {
     object loc = Activator.CreateInstance(Type.GetTypeFromProgID("WbemScripting.SWbemLocator"));
     object svc = loc.GetType().InvokeMember("ConnectServer", BindingFlags.InvokeMethod, null, loc, new object[] { ".", @"root\WMI" });
@@ -1028,7 +1028,7 @@ static class Sys {
   }
 }
 
-// ---------------------------------------------------------------- notifiche (sola lettura del database del centro notifiche)
+// ---------------------------------------------------------------- notifications (read-only access to the notification center database)
 public class Note { public long id { get; set; } public string app { get; set; } public long time { get; set; } public string xml { get; set; } }
 static class Notifs {
   [DllImport("winsqlite3.dll")] static extern int sqlite3_open_v2(byte[] file, out IntPtr db, int flags, IntPtr vfs);
@@ -1069,7 +1069,7 @@ static class Notifs {
     string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\Windows\Notifications\wpndatabase.db");
     if (!File.Exists(path)) return r;
     if (Query(path, 0x1 | 0x8000, limit, r)) return r;
-    // file bloccato da Windows: leggiamo una copia (con il registro WAL)
+    // file locked by Windows: read a copy (with its WAL log)
     r.Clear();
     string tmp = Path.Combine(Path.GetTempPath(), "nimbus-wpn");
     Directory.CreateDirectory(tmp);
@@ -1081,14 +1081,14 @@ static class Notifs {
   }
 }
 
-// I banner di Windows spenti app per app (le notifiche arrivano lo stesso al centro notifiche): li mostra Nimbus
+// Windows banners turned off app by app (notifications still reach the notification center): Nimbus shows them
 static class Banners {
   const string Key = @"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings";
   static readonly Dictionary<string, object> backup = new Dictionary<string, object>();
   static Timer timer;
   public static void Off() {
     Apply();
-    if (timer == null) timer = new Timer(_ => { try { Apply(); } catch { } }, null, 20000, 20000); // app nuove
+    if (timer == null) timer = new Timer(_ => { try { Apply(); } catch { } }, null, 20000, 20000); // new apps
   }
   static void Apply() {
     lock (backup) using (var root = Registry.CurrentUser.OpenSubKey(Key)) {
@@ -1114,8 +1114,7 @@ static class Banners {
   }
 }
 
-// ---------------------------------------------------------------- JSON minimale (nessuna dipendenza)
-// ---------------------------------------------------------------- GPU (contatori di Windows, senza permessi da amministratore)
+// ---------------------------------------------------------------- GPU (Windows performance counters, no admin rights needed)
 static class Gpu {
   public static volatile int Usage = -1;
   public static long VramUsed, VramTotal;
@@ -1131,7 +1130,7 @@ static class Gpu {
     int round = 0;
     while (true) {
       try {
-        // le istanze cambiano con i processi: si aggiornano ogni tanto
+        // instances change with processes: refresh them every now and then
         if (round++ % 10 == 0) {
           Refresh(counters, "GPU Engine", "Utilization Percentage", n => n.Contains("engtype_3D"));
           Refresh(mem, "GPU Adapter Memory", "Dedicated Usage", n => true);
@@ -1148,7 +1147,7 @@ static class Gpu {
     foreach (var gone in d.Keys.Where(k => !names.Contains(k)).ToList()) { d[gone].Dispose(); d.Remove(gone); }
     foreach (var n in names) if (!d.ContainsKey(n)) { var c = new System.Diagnostics.PerformanceCounter(cat, counter, n, true); c.NextValue(); d[n] = c; }
   }
-  // memoria video della scheda principale (dal registro dei driver)
+  // video memory of the main graphics card (from the driver registry)
   static long Total() {
     try {
       using (var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")) {
@@ -1167,7 +1166,7 @@ static class Gpu {
   }
 }
 
-// ---------------------------------------------------------------- desktop virtuali (dal registro; si cambia con Ctrl+Win+frecce)
+// ---------------------------------------------------------------- virtual desktops (from the registry; switched with Ctrl+Win+arrows)
 static class Desktops {
   const string Key = @"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
   static List<Guid> Ids() {
@@ -1181,7 +1180,7 @@ static class Desktops {
   static Guid Current() {
     byte[] b = null;
     using (var k = Registry.CurrentUser.OpenSubKey(Key)) b = k == null ? null : k.GetValue("CurrentVirtualDesktop") as byte[];
-    if (b == null) { // Windows 10: per sessione
+    if (b == null) { // Windows 10: per session
       int sid = System.Diagnostics.Process.GetCurrentProcess().SessionId;
       using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\" + sid + @"\VirtualDesktops"))
         b = k == null ? null : k.GetValue("CurrentVirtualDesktop") as byte[];
@@ -1205,9 +1204,9 @@ static class Desktops {
   }
 }
 
-// ---------------------------------------------------------------- varie: anteprima Peek, batterie Bluetooth, ricerca file, associazioni, cestino
+// ---------------------------------------------------------------- misc: Peek preview, Bluetooth batteries, file search, file associations, recycle bin
 static class Extra {
-  // anteprima della finestra sul desktop (come passando sulle miniature della barra di Windows); API non documentata della DWM
+  // window preview on the desktop (like hovering Windows taskbar thumbnails); undocumented DWM API
   [DllImport("dwmapi.dll", EntryPoint = "#113")] static extern int DwmpActivateLivePreview(int on, IntPtr hwnd, IntPtr topmost, uint type, IntPtr reserved);
   public static void Peek(long hwnd, bool on, long keep) {
     try { DwmpActivateLivePreview(on ? 1 : 0, on ? new IntPtr(hwnd) : IntPtr.Zero, new IntPtr(keep), 3, IntPtr.Zero); } catch (Exception e) { Program.Log("peek: " + e.Message); }
@@ -1220,7 +1219,7 @@ static class Extra {
   [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] static extern bool SetupDiGetDeviceProperty(IntPtr set, ref SP_DEVINFO_DATA d, ref DEVPROPKEY key, out uint type, byte[] buf, uint size, out uint req, uint flags);
   [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
   static object btCache; static DateTime btAt;
-  // livello batteria che i dispositivi Bluetooth (cuffie, mouse, tastiere) comunicano a Windows
+  // battery level that Bluetooth devices (headphones, mice, keyboards) report to Windows
   public static object BtBattery() {
     if (btCache != null && (DateTime.Now - btAt).TotalSeconds < 30) return btCache;
     var r = new List<object>(); var seen = new HashSet<string>();
@@ -1244,7 +1243,7 @@ static class Extra {
     return r;
   }
 
-  // file e cartelle dall'indice di Ricerca di Windows (veloce, come la ricerca del menu Start)
+  // files and folders from the Windows Search index (fast, like Start menu search)
   public static object FindFiles(string q) {
     var r = new List<object>();
     q = (q ?? "").Replace("'", "''").Replace("\"", "").Trim();
@@ -1259,12 +1258,12 @@ static class Extra {
         using (var cmd = new System.Data.OleDb.OleDbCommand(sql, c)) using (var rd = cmd.ExecuteReader())
           while (rd.Read()) r.Add(new Dictionary<string, object> { { "path", Convert.ToString(rd[0]) }, { "name", Convert.ToString(rd[1]) }, { "folder", Convert.ToString(rd[2]) == "Directory" } });
       }
-    } catch (Exception e) { Program.Log("ricerca file: " + e.Message); }
+    } catch (Exception e) { Program.Log("file search: " + e.Message); }
     return r;
   }
 
   [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] static extern int AssocQueryString(int flags, int str, string assoc, string extra, StringBuilder outp, ref uint size);
-  // quale programma apre ogni estensione (per i file recenti nel menu delle app)
+  // which program opens each extension (for recent files in the app menu)
   public static object Assoc(string[] exts) {
     var r = new Dictionary<string, object>();
     foreach (var e in exts) {
@@ -1275,9 +1274,10 @@ static class Extra {
   }
 
   [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHEmptyRecycleBin(IntPtr hwnd, string root, uint flags);
-  public static void EmptyBin() { SHEmptyRecycleBin(IntPtr.Zero, null, 0x1 | 0x4); } // niente conferma di Windows (la chiede Nimbus), niente suono
+  public static void EmptyBin() { SHEmptyRecycleBin(IntPtr.Zero, null, 0x1 | 0x4); } // no Windows confirmation (Nimbus asks), no sound
 }
 
+// ---------------------------------------------------------------- minimal JSON (no dependencies)
 static class Json {
   public class Raw { public readonly string S; public Raw(string s) { S = s; } }
   public static string Write(object o) { var sb = new StringBuilder(); W(sb, o); return sb.ToString(); }

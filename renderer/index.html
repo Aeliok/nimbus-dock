@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; style-src 'self' 'unsafe-inline'">
@@ -10,25 +10,25 @@
 <div id="shell" data-mode="bar">
   <div class="bg"><div class="art-tint"></div></div>
 
-  <!-- Floating: dock con le app -->
+  <!-- Floating: dock with apps -->
   <div class="face" id="dock">
     <div class="bar">
-      <button class="dbtn" id="startBtn" title="Start (clic destro: Start di Windows)"></button>
-      <button class="dbtn" id="searchBtn" title="Cerca"></button>
+      <button class="dbtn" id="startBtn" title="Start (right-click: Windows Start)"></button>
+      <button class="dbtn" id="searchBtn" title="Search"></button>
       <div class="sep"></div>
       <div id="apps"></div>
       <div class="sep"></div>
       <div id="desks"></div>
-      <button class="dbtn" id="panelBtn" title="Pannello"></button>
-      <button class="dbtn wide" id="quickBtn" title="Impostazioni rapide"></button>
-      <button class="dbtn" id="notifBtn" title="Notifiche"></button>
+      <button class="dbtn" id="panelBtn" title="Panel"></button>
+      <button class="dbtn wide" id="quickBtn" title="Quick settings"></button>
+      <button class="dbtn" id="notifBtn" title="Notifications"></button>
       <button class="dclock" id="dockClock"><b></b><span></span></button>
-      <button class="dbtn" id="trayBtn" title="App nella tray" hidden></button>
-      <button id="desktopBtn" title="Mostra desktop"></button>
+      <button class="dbtn" id="trayBtn" title="Tray apps" hidden></button>
+      <button id="desktopBtn" title="Show desktop"></button>
     </div>
   </div>
 
-  <!-- Notch: pillola attaccata al bordo -->
+  <!-- Notch: pill attached to the screen edge -->
   <div class="face" id="notch">
     <div class="pill">
       <img class="pill-art" alt="">
@@ -37,14 +37,14 @@
     </div>
   </div>
 
-  <!-- Pannello -->
+  <!-- Panel -->
   <div class="face" id="panel">
     <div class="panel-inner">
       <header>
         <nav class="tabs" id="tabsLeft"></nav>
         <div class="hcenter">
           <div class="hclock"><b id="hTime"></b><span id="hDate"></span></div>
-          <div class="seg small" id="calSeg"><button data-sub="cal">Calendario</button><button data-sub="rem">Promemoria</button></div>
+          <div class="seg small" id="calSeg"><button data-sub="cal">Calendar</button><button data-sub="rem">Reminders</button></div>
         </div>
         <nav class="tabs" id="tabsRight"></nav>
       </header>
@@ -54,7 +54,7 @@
         <div class="sep"></div>
         <div id="panelDesks"></div>
         <div id="panelTray"></div>
-        <button class="dbtn" id="panelDesktop" title="Mostra desktop"></button>
+        <button class="dbtn" id="panelDesktop" title="Show desktop"></button>
       </div>
     </div>
   </div>

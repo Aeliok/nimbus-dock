@@ -1,8 +1,8 @@
-// Popup sopra il dock: nome dell'app, anteprime delle finestre, menu dell'app, app nella tray
+// Popup above the dock: app name, window previews, app menu, tray apps
 'use strict';
 let cfg, kind = null, data = null, leaveT = 0;
 const pop = $('#pop');
-const force = reportSize(pop, (sz) => requestAnimationFrame(() => api.popSize(sz))); // si mostra dopo aver disegnato il contenuto nuovo
+const force = reportSize(pop, (sz) => requestAnimationFrame(() => api.popSize(sz))); // shown only after the new content has been painted
 
 function render() {
   if (kind === 'tip') pop.innerHTML = `<div class="popbox tip">${esc(data.text)}</div>`;
@@ -13,11 +13,11 @@ function render() {
   } else if (kind === 'menu') {
     const n = data.hwnds.length;
     pop.innerHTML = `<div class="popbox menu">
-      ${data.recent?.length ? `<div class="mh">Recenti</div>${data.recent.map((f, i) => `<button data-file="${i}" title="${esc(f.path)}">${ico('file', 13)}<span class="ellip">${esc(f.name)}</span></button>`).join('')}<hr>` : ''}
+      ${data.recent?.length ? `<div class="mh">Recent</div>${data.recent.map((f, i) => `<button data-file="${i}" title="${esc(f.path)}">${ico('file', 13)}<span class="ellip">${esc(f.name)}</span></button>`).join('')}<hr>` : ''}
       ${data.actions?.length ? `${data.actions.map(([label], i) => `<button data-run="${i}">${ico('zap', 13)}${esc(label)}</button>`).join('')}<hr>` : ''}
-      <button data-act="new">${ico('plus', 13)}${n ? 'Nuova finestra' : 'Apri'}</button>
-      <button data-act="pin">${ico('pin', 13)}${data.pinned ? 'Rimuovi dal dock' : 'Aggiungi al dock'}</button>
-      ${n ? `<button class="danger" data-act="close">${ico('x', 13)}${n > 1 ? `Chiudi tutte le finestre (${n})` : 'Chiudi finestra'}</button>` : ''}</div>`;
+      <button data-act="new">${ico('plus', 13)}${n ? 'New window' : 'Open'}</button>
+      <button data-act="pin">${ico('pin', 13)}${data.pinned ? 'Unpin from dock' : 'Pin to dock'}</button>
+      ${n ? `<button class="danger" data-act="close">${ico('x', 13)}${n > 1 ? `Close all windows (${n})` : 'Close window'}</button>` : ''}</div>`;
   } else if (kind === 'tray') {
     const cols = Math.min(Math.max(data.length, 1), 6);
     pop.innerHTML = `<div class="popbox trayg" style="grid-template-columns:repeat(${cols}, 32px)">${data.map((t) => `<button class="ti" data-id="${esc(t.id)}" title="${esc(t.tip)}"><img src="${t.icon}" alt=""></button>`).join('')}</div>`;
@@ -25,7 +25,7 @@ function render() {
   force();
 }
 api.on('pop', (p) => { kind = p.kind; data = p.data; clearTimeout(leaveT); render(); });
-// anteprima Peek: restando un attimo su una miniatura la finestra compare sul desktop
+// Peek preview: resting on a thumbnail for a moment shows the window on the desktop
 let peekT = 0, peeking = 0;
 pop.addEventListener('mouseover', (e) => {
   const pv = e.target.closest('[data-hw]'), hw = pv ? +pv.dataset.hw : 0;
@@ -36,7 +36,7 @@ pop.addEventListener('mouseover', (e) => {
 });
 pop.addEventListener('mouseleave', () => { clearTimeout(peekT); if (peeking) { peeking = 0; api.peek(0, false); } });
 api.on('pop:clear', () => { clearTimeout(peekT); peeking = 0; kind = null; pop.innerHTML = ''; requestAnimationFrame(() => requestAnimationFrame(api.popCleared)); });
-api.on('tray', (t) => { if (kind === 'tray') { data = t; render(); } }); // la tray si aggiorna mentre è aperta
+api.on('tray', (t) => { if (kind === 'tray') { data = t; render(); } }); // the tray updates while it's open
 
 pop.addEventListener('click', (e) => {
   const x = e.target.closest('[data-close]');
@@ -68,13 +68,13 @@ pop.addEventListener('click', (e) => {
   if (t) { api.helper('trayclick', { id: t.dataset.id, button: 'left' }); api.popHide(); }
 });
 pop.addEventListener('dblclick', (e) => { const t = e.target.closest('.ti'); if (t) api.helper('trayclick', { id: t.dataset.id, button: 'double' }); });
-// tasto destro su un'icona della tray: si apre il menu dell'app e il popup resta lì
+// right click on a tray icon: the app's menu opens and the popup stays
 pop.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   const t = e.target.closest('.ti');
   if (t) api.helper('trayclick', { id: t.dataset.id, button: 'right' });
 });
-// menu e tray (che non si chiudono da soli) si chiudono se il mouse resta fuori a lungo
+// menus and tray (which don't auto-close) close if the mouse stays away for a while
 document.addEventListener('mouseleave', () => { clearTimeout(leaveT); leaveT = setTimeout(() => api.popHide(), 2500); });
 document.addEventListener('mouseenter', () => clearTimeout(leaveT));
 

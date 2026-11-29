@@ -1,4 +1,4 @@
-// Parti comuni a tutte le finestre di Nimbus: utilità, icone, tema
+// Shared by all Nimbus windows: utilities, icons, theme
 'use strict';
 const api = window.nimbus;
 window.addEventListener('error', (e) => api.log(`${e.message} (${(e.filename || '').split('/').pop()}:${e.lineno})`));
@@ -9,9 +9,9 @@ const el = (html) => { const t = document.createElement('template'); t.innerHTML
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const pad = (n) => String(n).padStart(2, '0');
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
-const IT_DAYS = ['Domenica', 'Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato'];
-const IT_D3 = ['Dom', 'Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab'];
-const IT_MONTHS = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const D3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 const P = {
   clip: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
@@ -73,7 +73,7 @@ const P = {
 };
 const ico = (n, s = 16, extra = '') => `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${P[n] || ''}</svg>`;
 
-// tema, materiale e layout: classi sul body, aggiornate quando cambiano le impostazioni
+// theme, material and layout: classes on body, updated when settings change
 function applyTheme(cfg) {
   const t = cfg.theme;
   document.body.className = `theme-${t}${t === 'glasslight' ? ' theme-glass' : ''} material-${cfg.material} layout-${cfg.layout}`;
@@ -84,7 +84,7 @@ async function loadCfg() {
   api.on('cfg', applyTheme);
   return cfg;
 }
-// riporta al processo principale la misura del contenuto (la finestra si adatta)
+// report the content size to the main process (the window adapts)
 function reportSize(node, fn) {
   let last = '';
   const go = () => {
@@ -94,7 +94,7 @@ function reportSize(node, fn) {
   new ResizeObserver(go).observe(node);
   return () => { last = ''; go(); };
 }
-// riempimento dello slider + percentuale accanto, se lo slider ne ha una
+// slider fill + the percentage next to it, if the slider has one
 function paintRange(r) {
   r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min)) * 100 + '%');
   const pct = r.parentElement?.querySelector('.pct');
@@ -109,7 +109,7 @@ function prettyApp(id = '') {
   if (s.includes('resona')) return 'Resona';
   return id.split('!')[0].replace(/_[a-z0-9]{13}$/i, '').split('\\').pop().replace(/\.exe$/i, '').split('.').filter(Boolean).pop() || id;
 }
-// notifica dal database di Windows → testo leggibile
+// notification from the Windows database → readable text
 function parseNote(n) {
   const doc = new DOMParser().parseFromString(n.xml || '<toast/>', 'text/xml');
   const texts = [...doc.querySelectorAll('binding text')].map((t) => t.textContent.trim()).filter(Boolean);
@@ -117,9 +117,9 @@ function parseNote(n) {
 }
 function ago(ms) {
   const m = Math.round((Date.now() - ms) / 60000);
-  if (m < 1) return 'ora';
+  if (m < 1) return 'now';
   if (m < 60) return m + ' min';
   if (m < 1440) return Math.round(m / 60) + ' h';
   const d = new Date(ms);
-  return `${d.getDate()} ${IT_MONTHS[d.getMonth()].slice(0, 3)}`;
+  return `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}`;
 }

@@ -1,21 +1,35 @@
-# Nimbus — dock per Windows
+# Nimbus — a dock for Windows
 
-Dock personalizzato che sostituisce la barra di Windows: layout Floating o Notch, pannello con Start e ricerca (app, file, calcoli, conversioni, comandi), Home, Musica con testi, Controlli, Sistema, Calendario, Meteo, Sfondi, Appunti ed emoji, Notifiche, Vassoio e altro. Temi Nimbus (nero OLED), Glass scuro e Glass chiaro.
+A custom dock that replaces the Windows taskbar.
 
-## Installare
-Scarica `Nimbus-Setup.exe` dall'ultima [Release](https://github.com/Aeliok/nimbus-dock/releases/latest). Gli aggiornamenti successivi arrivano da soli (Impostazioni → Aggiornamenti).
+- **Layouts:** Floating dock or Notch pill, morphing into a panel.
+- **Panel tabs:**
+  - Start, with search across apps, files, settings, math, unit/currency conversions and commands;
+  - Home, Music with synced lyrics, Controls, System (CPU, GPU, RAM, disk, network);
+  - Calendar with reminders and Google/Outlook calendars, Weather, Wallpapers;
+  - Clipboard and emoji, Notifications, Shelf, Power, Settings.
+- **Themes:** Nimbus (OLED black), Dark glass and Light glass.
+- **Materials:** Solid, Smoked glass and Album art.
+- **Windows integration:**
+  - Windows key and Win+1…9, Win+A/N/V;
+  - tray icons and minimize animation onto dock icons;
+  - window previews with Peek, jump-list menus with recent files;
+  - virtual desktops, a dock on every monitor, Bluetooth batteries.
 
-## Compilare da sé
-Clic destro su `build.bat` → Esegui come amministratore. L'installer è in `dist\`.
+## Install
+Download `Nimbus-Setup.exe` from the latest [Release](https://github.com/Aeliok/nimbus-dock/releases/latest). Later versions install themselves (Settings → Updates).
 
-## Pubblicare una versione
-1. Aumenta `version` in `package.json` (es. `0.4.1`).
-2. Fai il commit su `main` (oppure avvia a mano: Actions → Release → Run workflow).
-3. GitHub Actions compila helper e installer e li pubblica in una Release; le copie installate di Nimbus si aggiornano da sole.
+## Build it yourself
+Right-click `build.bat` → Run as administrator. The installer ends up in `dist\`.
 
-## Struttura
-- `main.js`: processo principale (dock per ogni schermo, popup, aggiornamenti)
-- `renderer/`: interfaccia (dock e pannello, popup, notifiche)
-- `helper/NimbusHelper.cs`: integrazione con Windows (barra, tray, tasti, media, audio, notifiche…)
+## Publish a version
+1. Bump `version` in `package.json` (e.g. `0.4.2`).
+2. Commit to `main` (or run it manually: Actions → Release → Run workflow).
+3. GitHub Actions builds the helper and the installer and publishes them as a Release; installed copies of Nimbus update themselves.
 
-Autore: aeliok
+## Layout
+- `main.js` — main process (one dock per screen, popups, clipboard, updates)
+- `renderer/` — UI (dock and panel, popups, notification toasts)
+- `helper/NimbusHelper.cs` — Windows integration (taskbar, tray, keys, media, audio, notifications, virtual desktops…)
+
+Author: aeliok

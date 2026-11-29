@@ -1,5 +1,5 @@
-# Pubblica una nuova versione: quando su main cambia "version" in package.json (o a mano da Actions → Release → Run),
-# compila l'helper e l'installer su Windows e li carica in una Release di GitHub. Le copie installate si aggiornano da sole.
+# Publishes a new version: when "version" in package.json changes on main (or manually from Actions → Release → Run),
+# builds the helper and the installer on Windows and uploads them to a GitHub Release. Installed copies update themselves.
 name: Release
 on:
   push:
@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Versione già pubblicata?
+      - name: Version already published?
         id: ver
         shell: pwsh
         env:
@@ -21,19 +21,19 @@ jobs:
         run: |
           $v = (Get-Content package.json | ConvertFrom-Json).version
           gh release view "v$v" --repo $env:GITHUB_REPOSITORY *> $null
-          if ($LASTEXITCODE -eq 0) { "skip=true" >> $env:GITHUB_OUTPUT; Write-Host "v$v esiste già: niente da pubblicare" } else { "skip=false" >> $env:GITHUB_OUTPUT }
+          if ($LASTEXITCODE -eq 0) { "skip=true" >> $env:GITHUB_OUTPUT; Write-Host "v$v already exists: nothing to publish" } else { "skip=false" >> $env:GITHUB_OUTPUT }
           exit 0
       - uses: actions/setup-node@v4
         if: steps.ver.outputs.skip != 'true'
         with:
           node-version: 20
-      - name: Compila NimbusHelper.exe
+      - name: Build NimbusHelper.exe
         if: steps.ver.outputs.skip != 'true'
         shell: pwsh
         run: |
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           & $csc /nologo /target:exe /optimize+ /r:System.Data.dll /r:System.Drawing.dll /out:helper\NimbusHelper.exe helper\NimbusHelper.cs
-          if ($LASTEXITCODE -ne 0) { Write-Warning "Compilazione non riuscita: uso l'helper già presente nel repository"; git checkout -- helper/NimbusHelper.exe }
+          if ($LASTEXITCODE -ne 0) { Write-Warning "Build failed: using the helper already in the repository"; git checkout -- helper/NimbusHelper.exe }
           exit 0
       - if: steps.ver.outputs.skip != 'true'
         run: npm install
