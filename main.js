@@ -42,7 +42,7 @@ function loadConfig() {
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')); } catch { /* first run */ }
   cfg = {
-    layout: 'floating', theme: 'nimbus', material: 'solid', visibility: 'smart', scale: 1,
+    layout: 'floating', theme: 'nimbus', material: 'solid', visibility: 'smart', corners: 'rounded', scale: 1,
     hideTaskbar: true, snapEdge: false, reserveSpace: false, autostart: true, nimbusBanners: true, city: '', wallFolder: app.getPath('pictures'),
     pinned: null, reminders: [], shelf: [], notifSeen: 0, dismissedNotifs: [], startUsage: {},
     multiMonitor: true, winKeys: true, accent: 'blue', icsUrls: [], clipPins: [],
@@ -50,7 +50,7 @@ function loadConfig() {
   };
   const pick = (k, list) => { if (!list.includes(cfg[k])) cfg[k] = list[0]; };
   pick('layout', ['floating', 'notch']); pick('theme', ['nimbus', 'glass', 'glasslight']);
-  pick('material', ['solid', 'smoked', 'album']); pick('visibility', ['smart', 'always', 'hover']);
+  pick('material', ['solid', 'smoked', 'album']); pick('visibility', ['smart', 'always', 'hover']); pick('corners', ['rounded', 'square']);
   if (!(cfg.scale >= 0.75 && cfg.scale <= 2)) cfg.scale = 1;
   if (!cfg.pinned) cfg.pinned = defaultPinned();
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!cfg.autostart });
@@ -230,7 +230,7 @@ function sendWindows() {
 function setIgnore(d, on) {
   if (on === d.ignoring) return;
   d.ignoring = on;
-  d.win.setIgnoreMouseEvents(on, { forward: true });
+  d.win.setIgnoreMouseEvents(on); // no forwarding: the cursor is polled, and Windows' mouse hook for forwarding made the cursor stutter
 }
 function setHidden(d, h) {
   if (h === d.hidden) return;
@@ -351,6 +351,7 @@ function closePop() {
   if (!popAnchor) return;
   popAnchor = null;
   peek(0, false);
+  if (dwm) setThumbs([]);
   if (W.pop?.isVisible()) W.pop.webContents.send('pop:clear');
 }
 
@@ -551,7 +552,48 @@ ipcMain.handle('apps:pick', async () => {
   const r = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: 'App', extensions: ['exe', 'lnk'] }] });
   return r.canceled ? [] : r.filePaths;
 });
-// previews: a single capture for all requested windows
+// live previews in the popup: DWM thumbnails of the windows, drawn by Windows into the popup (dwmapi via koffi)
+let dwm = null, thumbIds = [];
+function dwmApi() {
+  if (dwm !== null) return dwm;
+  try {
+    const koffi = require('koffi'), lib = koffi.load('dwmapi.dll');
+    const RECT = koffi.struct('RECT', { left: 'int', top: 'int', right: 'int', bottom: 'int' });
+    koffi.struct('SIZE', { cx: 'int', cy: 'int' });
+    koffi.struct('DWM_THUMBNAIL_PROPERTIES', { dwFlags: 'uint32', rcDestination: RECT, rcSource: RECT, opacity: 'uint8', fVisible: 'int', fSourceClientAreaOnly: 'int' });
+    dwm = {
+      reg: lib.func('long __stdcall DwmRegisterThumbnail(intptr_t dest, intptr_t src, _Out_ intptr_t *thumb)'),
+      unreg: lib.func('long __stdcall DwmUnregisterThumbnail(intptr_t thumb)'),
+      update: lib.func('long __stdcall DwmUpdateThumbnailProperties(intptr_t thumb, DWM_THUMBNAIL_PROPERTIES *props)'),
+      size: lib.func('long __stdcall DwmQueryThumbnailSourceSize(intptr_t thumb, _Out_ SIZE *size)'),
+    };
+  } catch (e) { log('live previews unavailable: ' + e.message); dwm = false; }
+  return dwm;
+}
+function setThumbs(items) {
+  const api = dwmApi();
+  if (!api) return false;
+  for (const t of thumbIds) api.unreg(t);
+  thumbIds = [];
+  if (!items.length || !popDock) return true;
+  const k = zoom() * displayOf(popDock).scaleFactor, dest = hwndOf(W.pop);
+  for (const it of items) {
+    const out = [0];
+    if (api.reg(dest, it.hwnd, out) !== 0) continue;
+    const id = out[0], sz = {};
+    thumbIds.push(id);
+    // fit the window in its box, keeping its proportions
+    const bw = (it.r - it.l) * k, bh = (it.b - it.t) * k;
+    let w = bw, h = bh;
+    if (api.size(id, sz) === 0 && sz.cx > 0 && sz.cy > 0) { const f = Math.min(bw / sz.cx, bh / sz.cy); w = sz.cx * f; h = sz.cy * f; }
+    const l = Math.round(it.l * k + (bw - w) / 2), t = Math.round(it.t * k + (bh - h) / 2);
+    const zero = { left: 0, top: 0, right: 0, bottom: 0 };
+    api.update(id, { dwFlags: 0x1 | 0x4 | 0x8 | 0x10, rcDestination: { left: l, top: t, right: l + Math.round(w), bottom: t + Math.round(h) }, rcSource: zero, opacity: 255, fVisible: 1, fSourceClientAreaOnly: 0 });
+  }
+  return true;
+}
+ipcMain.handle('pop:thumbs', (_e, items) => { try { return setThumbs(items); } catch (e) { log('previews: ' + e.message); return false; } });
+// previews without DWM thumbnails: a single capture of the requested windows
 ipcMain.handle('previews', async (_e, hwnds) => {
   const want = new Set(hwnds.map(String)), out = {};
   const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 320, height: 196 } }).catch(() => []);

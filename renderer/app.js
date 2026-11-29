@@ -235,37 +235,26 @@ async function updateDock() {
     a.classList.toggle('multi', it.wins.length > 1);
     a.classList.toggle('active', it.wins.some((w) => w.active));
   }));
-  if (hoverFor?.isConnected && hoverFor._item.wins.length) showHover(hoverFor, false); // windows opened or closed while you look at the previews
+  if (hoverFor?.isConnected && hoverFor._item.wins.length) showHover(hoverFor); // windows opened or closed while you look at the previews
   reportMinRects();
 }
 api.on('windows', (list) => { S.windows = list || []; updateDock(); });
 
 // app name or previews of its windows, on hover
-const thumbs = new Map();
-let hoverT = 0, hoverFor = null, thumbsAt = 0, thumbsBusy = false;
-async function prefetchThumbs() {
-  if (thumbsBusy || Date.now() - thumbsAt < 1500 || !S.windows.length) return;
-  thumbsBusy = true;
-  const shots = await api.previews(S.windows.map((w) => w.hwnd)).catch(() => ({}));
-  thumbsBusy = false; thumbsAt = Date.now();
-  for (const [hw, url] of Object.entries(shots)) thumbs.set(hw, url);
-  if (hoverFor) showHover(hoverFor, false);
-}
-for (const b of [$('.bar'), $('.pdock')]) b.addEventListener('mouseenter', prefetchThumbs);
+let hoverT = 0, hoverFor = null;
 function hoverApp(a) {
   clearTimeout(hoverT);
   hoverFor = a;
-  if (a && !S.dragging) hoverT = setTimeout(() => showHover(a, true), a._item.wins.length ? 120 : 250);
+  if (a && !S.dragging) hoverT = setTimeout(() => showHover(a), a._item.wins.length ? 120 : 250);
 }
-function showHover(a, fetch) {
+function showHover(a) {
   if (!a.isConnected) return;
   const it = a._item;
   if (!it.wins.length) { api.popShow('tip', { text: it.name }, anchorOf(a), true); return; }
   api.popShow('previews', {
     icon: iconCache.get(it.path) || '',
-    wins: it.wins.slice(0, 6).map((w) => ({ hwnd: w.hwnd, title: w.title, active: w.active, thumb: thumbs.get(String(w.hwnd)) || '' })),
+    wins: it.wins.slice(0, 6).map((w) => ({ hwnd: w.hwnd, title: w.title, active: w.active })),
   }, anchorOf(a), true);
-  if (fetch) prefetchThumbs();
 }
 
 // reorder by dragging (an open app dragged among the pinned ones gets pinned)
@@ -666,6 +655,21 @@ function livePos() {
   const p = m.position + (m.playing ? (performance.now() - S.mediaAt) / 1000 : 0);
   return m.duration ? Math.min(p, m.duration) : p;
 }
+// clicking the cover art brings up the app that is playing: the window showing the track
+// (e.g. the browser tab with the video), otherwise a window of the player, otherwise the player is opened
+function openMediaSource() {
+  const m = S.media;
+  if (!m) return;
+  const base = (s) => String(s || '').toLowerCase().split(/[\\/]/).pop().replace(/\.exe$/, '');
+  const app = base(m.app), title = (m.title || '').toLowerCase();
+  const w = (title && S.windows.find((x) => (x.title || '').toLowerCase().includes(title)))
+    || S.windows.find((x) => { const e = base(x.exe); return e && app && (e === app || app.includes(e) || e.includes(app)); });
+  if (w) api.helper('winact', { hwnd: w.hwnd, toggle: false });
+  else if (m.app?.includes('!')) api.startLaunch(m.app);
+  else return;
+  closePanel();
+}
+document.addEventListener('click', (e) => { if (e.target.closest('[data-art], .pill-art')) { e.stopPropagation(); openMediaSource(); } }, true);
 function renderMedia() {
   const m = S.media;
   $$('[data-title]').forEach((x) => { x.textContent = m?.title || 'Nothing playing'; });
@@ -1142,6 +1146,7 @@ function renderSettings() {
     <div class="grp"><span class="lbl">Theme</span>${seg('theme', [['nimbus', 'Nimbus'], ['glass', 'Dark glass'], ['glasslight', 'Light glass']])}</div>
     <div class="grp"><span class="lbl">Material</span>${seg('material', [['solid', 'Solid'], ['smoked', 'Smoked glass'], ['album', 'Album art']])}</div>
     <div class="grp"><span class="lbl">Visibility</span>${seg('visibility', [['smart', 'Hide behind apps'], ['always', 'Always'], ['hover', 'On hover']])}</div>
+    <div class="grp"><span class="lbl">Corners</span>${seg('corners', [['rounded', 'Rounded'], ['square', 'Square']])}</div>
     <div class="grp"><span class="lbl">Scale</span>${seg('scale', [[0.9, '90%'], [1, '100%'], [1.15, '115%'], [1.3, '130%']])}</div>
     <div class="grp"><span class="lbl">Accent color</span>${seg('accent', [['blue', 'Blue'], ['wallpaper', 'From wallpaper']])}</div>
     <div class="grp" style="gap:7px">${sw('snapEdge', 'Snap the dock to the screen edge')}${sw('reserveSpace', 'Keep maximized windows above the dock')}${sw('hideTaskbar', 'Replace the Windows taskbar')}${sw('multiMonitor', 'A dock on every screen')}${sw('winKeys', 'Win+A, Win+N, Win+V open Nimbus')}${sw('autostart', 'Start with Windows')}${sw('nimbusBanners', 'Notifications in Nimbus popups')}</div>

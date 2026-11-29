@@ -1,7 +1,7 @@
 {
   "name": "nimbus-dock",
   "productName": "Nimbus",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Custom dock for Windows",
   "author": "aeliok",
   "main": "main.js",
@@ -48,7 +48,8 @@
     ]
   },
   "dependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "koffi": "^2.16.4"
   },
   "repository": "https://github.com/Aeliok/nimbus-dock"
 }

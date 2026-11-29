@@ -2,14 +2,23 @@
 'use strict';
 let cfg, kind = null, data = null, leaveT = 0;
 const pop = $('#pop');
-const force = reportSize(pop, (sz) => requestAnimationFrame(() => api.popSize(sz))); // shown only after the new content has been painted
+const force = reportSize(pop, (sz) => requestAnimationFrame(() => { api.popSize(sz); sendThumbs(); })); // shown only after the new content has been painted
+
+// live window previews: Windows draws them (DWM thumbnails) into the boxes; a one-off capture only if that isn't available
+async function sendThumbs() {
+  const boxes = kind === 'previews' ? $$('.pv-img[data-thumb]') : [];
+  const items = boxes.map((b) => { const r = b.getBoundingClientRect(); return { hwnd: +b.dataset.thumb, l: r.left, t: r.top, r: r.right, b: r.bottom }; });
+  if (await api.popThumbs(items) || !items.length) return;
+  const shots = await api.previews(items.map((i) => i.hwnd)).catch(() => ({}));
+  for (const b of boxes) if (b.isConnected && shots[b.dataset.thumb]) b.innerHTML = `<img src="${shots[b.dataset.thumb]}" alt="">`;
+}
 
 function render() {
   if (kind === 'tip') pop.innerHTML = `<div class="popbox tip">${esc(data.text)}</div>`;
   else if (kind === 'previews') {
     pop.innerHTML = `<div class="popbox pvs">${data.wins.map((w) => `<div class="pv${w.active ? ' active' : ''}" data-hw="${w.hwnd}">
         <div class="row pv-head"><span class="ellip grow">${esc(w.title)}</span><button class="pv-x" data-close="${w.hwnd}">${ico('x', 11)}</button></div>
-        <div class="pv-img">${w.thumb ? `<img src="${w.thumb}" alt="">` : data.icon ? `<img class="pv-ic" src="${data.icon}" alt="">` : ''}</div></div>`).join('')}</div>`;
+        <div class="pv-img" data-thumb="${w.hwnd}">${data.icon ? `<img class="pv-ic" src="${data.icon}" alt="">` : ''}</div></div>`).join('')}</div>`;
   } else if (kind === 'menu') {
     const n = data.hwnds.length;
     pop.innerHTML = `<div class="popbox menu">
@@ -35,7 +44,7 @@ pop.addEventListener('mouseover', (e) => {
   if (hw) peekT = setTimeout(() => { peeking = hw; api.peek(hw, true); }, 450);
 });
 pop.addEventListener('mouseleave', () => { clearTimeout(peekT); if (peeking) { peeking = 0; api.peek(0, false); } });
-api.on('pop:clear', () => { clearTimeout(peekT); peeking = 0; kind = null; pop.innerHTML = ''; requestAnimationFrame(() => requestAnimationFrame(api.popCleared)); });
+api.on('pop:clear', () => { api.popThumbs([]); clearTimeout(peekT); peeking = 0; kind = null; pop.innerHTML = ''; requestAnimationFrame(() => requestAnimationFrame(api.popCleared)); });
 api.on('tray', (t) => { if (kind === 'tray') { data = t; render(); } }); // the tray updates while it's open
 
 pop.addEventListener('click', (e) => {

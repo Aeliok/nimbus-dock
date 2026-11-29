@@ -76,7 +76,7 @@ const ico = (n, s = 16, extra = '') => `<svg viewBox="0 0 24 24" width="${s}" he
 // theme, material and layout: classes on body, updated when settings change
 function applyTheme(cfg) {
   const t = cfg.theme;
-  document.body.className = `theme-${t}${t === 'glasslight' ? ' theme-glass' : ''} material-${cfg.material} layout-${cfg.layout}${cfg.snapEdge ? ' snap' : ''}`;
+  document.body.className = `theme-${t}${t === 'glasslight' ? ' theme-glass' : ''} material-${cfg.material} layout-${cfg.layout}${cfg.snapEdge ? ' snap' : ''}${cfg.corners === 'square' ? ' square' : ''}`;
 }
 async function loadCfg() {
   const cfg = await api.cfgGet();

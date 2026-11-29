@@ -203,6 +203,7 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
 /* Media */
 .art { width: 54px; height: 54px; border-radius: 10px; object-fit: cover; background: var(--card-hi); flex: none; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); }
 .art.ph { display: grid; place-items: center; color: var(--faint); }
+img.art, .pill-art { cursor: pointer; }
 .prog { height: 3px; border-radius: 3px; background: rgba(255, 255, 255, .15); overflow: hidden; }
 .prog i { display: block; height: 100%; width: 0; background: var(--fill); border-radius: 3px; }
 .times { display: flex; justify-content: space-between; font-size: 9.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -573,3 +574,9 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
 .evlist { display: flex; flex-direction: column; gap: 4px; max-height: 92px; overflow-y: auto; }
 .evi { display: grid; grid-template-columns: 56px 1fr; gap: 6px; align-items: baseline; padding-left: 7px; border-left: 2px solid var(--accent); font-size: 11.5px; }
 .evi.rm { border-left-color: var(--orange); }
+
+/* ---------- Square corners (Settings → Corners) ---------- */
+.square #shell, .square #shell[data-mode="panel"], .square.layout-notch #shell { --radius: 0px; }
+.square :is(.card, .tile, .pdock, .tabs, .tabs button, .seg, .seg button, .chip, .txt, .dbtn, .dclock, .ti, .sapp, .si, .note, .net, .wall, .sitem,
+  .clip, .emo, .batt, .desk, .art, .pill-art, .popbox, .popbox button, .popbox.tip, .pv, .pv-img, .pv-x, .toast, #dock.drop .bar) { border-radius: 2px !important; }
+.square input[type=range]::-webkit-slider-runnable-track, .square .prog, .square .prog i, .square .meter, .square .meter i { border-radius: 2px; }
