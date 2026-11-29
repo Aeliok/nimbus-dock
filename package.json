@@ -1,7 +1,7 @@
 {
   "name": "nimbus-dock",
   "productName": "Nimbus",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Custom dock for Windows",
   "author": "aeliok",
   "main": "main.js",

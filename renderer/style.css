@@ -394,49 +394,48 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
    ========================================================= */
 .theme-glass {
   --accent: #0a84ff; --accent-bg: #0a84ff; --accent-fg: #fff; --fill: #fff;
-  --card: rgba(255, 255, 255, .05); --card-hi: rgba(255, 255, 255, .11);
-  --line: rgba(255, 255, 255, .09);
-  --rim: inset 0 1px 0 rgba(255, 255, 255, .2), inset 0 0 0 1px rgba(255, 255, 255, .07), inset 0 -1px 0 rgba(0, 0, 0, .25);
-  --rim-bg: linear-gradient(140deg, rgba(255, 255, 255, .5), rgba(255, 255, 255, .06) 30%, rgba(255, 255, 255, .03) 65%, rgba(255, 255, 255, .3));
+  --card: rgba(255, 255, 255, .07); --card-hi: rgba(255, 255, 255, .13);
+  --line: rgba(255, 255, 255, .08);
+  /* specular light: bright where the glass curves (top-left and bottom-right), no outline around it */
+  --spec: inset 1.5px 1.5px 1px -1px rgba(255, 255, 255, .6), inset -1.5px -1.5px 1px -1px rgba(255, 255, 255, .32), inset 0 0 22px rgba(255, 255, 255, .045);
+  --spec-sm: inset 1px 1px .5px -.5px rgba(255, 255, 255, .45), inset -1px -1px .5px -.5px rgba(255, 255, 255, .2);
+  --rim: var(--spec-sm);
+  --tint: rgba(0, 0, 0, .45);
   font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
 }
-/* Dark glass: AMOLED black base with a glass sheen on top (light rim, soft top highlight, faint reflection) */
-.theme-glass .bg {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, .075), rgba(255, 255, 255, 0) 38%),
-    linear-gradient(160deg, rgba(255, 255, 255, .05), rgba(255, 255, 255, 0) 45%, rgba(255, 255, 255, .025)),
-    rgba(0, 0, 0, .8) !important;
-  box-shadow: inset 0 18px 30px -24px rgba(255, 255, 255, .3), inset 0 -10px 24px -20px rgba(255, 255, 255, .08);
+/* Liquid glass: the wallpaper behind the dock, blurred (::before), then a tint, a soft top sheen and specular light (::after).
+   Without a wallpaper it falls back to a dark translucent fill. */
+.theme-glass .bg { background: rgba(0, 0, 0, .78) !important; box-shadow: none; }
+.theme-glass .bg.wallglass { background: transparent !important; }
+.theme-glass .bg.wallglass::before {
+  content: ""; position: absolute; inset: -40px; pointer-events: none;
+  background: var(--wall) var(--gx, 0) var(--gy, 0) / var(--gw, 100%) var(--gh, 100%) no-repeat;
+  filter: blur(22px) saturate(1.8);
 }
-.theme-glass:not(.theme-glasslight).material-solid .bg {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, 0) 38%),
-    linear-gradient(160deg, rgba(255, 255, 255, .04), rgba(255, 255, 255, 0) 45%, rgba(255, 255, 255, .02)),
-    #000 !important;
+.theme-glass .bg::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .1), rgba(255, 255, 255, 0) 32%), var(--tint);
+  box-shadow: var(--spec);
 }
-.theme-glass:not(.theme-glasslight).material-album .bg { background: linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, 0) 38%), rgba(0, 0, 0, .86) !important; }
-.theme-glass .bg::after, .theme-glass .card::before {
-  content: ""; position: absolute; inset: 0; padding: 1px; pointer-events: none; border-radius: inherit; background: var(--rim-bg);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
-}
-.theme-glass .card { border-radius: 26px; background: linear-gradient(180deg, rgba(255, 255, 255, .055), rgba(255, 255, 255, .025)); }
-.theme-glass .card::before { opacity: .6; }
+.theme-glass.material-solid { --tint: rgba(0, 0, 0, .66); }
+.theme-glass.material-album { --tint: rgba(0, 0, 0, .34); }
+.theme-glass .card { border-radius: 26px; background: rgba(255, 255, 255, .06); box-shadow: var(--spec); }
 .theme-glass .tile, .theme-glass .net, .theme-glass .chip, .theme-glass .txt, .theme-glass .seg, .theme-glass .seg button, .theme-glass .stepper,
 .theme-glass .dclock { border-radius: 999px; }
 .theme-glass .tile, .theme-glass .net, .theme-glass .txt, .theme-glass .seg, .theme-glass .stepper, .theme-glass .chip {
-  background: var(--card); box-shadow: var(--rim);
+  background: var(--card); box-shadow: var(--spec-sm);
 }
 .theme-glass .tile:hover, .theme-glass .net:hover, .theme-glass .chip:hover { background: var(--card-hi); }
 .theme-glass .tog, .theme-glass .pwb .c, .theme-glass .dbtn, .theme-glass .ibtn:not(.play) { border-radius: 50%; }
-.theme-glass .tog, .theme-glass .pwb .c { background: var(--card-hi); box-shadow: var(--rim); }
-.theme-glass .tog.on, .theme-glass .chip.blue, .theme-glass .chip.on { background: var(--accent-bg); color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35); }
-.theme-glass .ibtn.play { background: var(--accent-bg); color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35); }
+.theme-glass .tog, .theme-glass .pwb .c { background: rgba(255, 255, 255, .1); box-shadow: var(--spec-sm); }
+.theme-glass .tog.on, .theme-glass .chip.blue, .theme-glass .chip.on { background: var(--accent-bg); color: #fff; box-shadow: inset 1px 1px .5px -.5px rgba(255, 255, 255, .6), inset -1px -1px .5px -.5px rgba(255, 255, 255, .25); }
+.theme-glass .ibtn.play { background: var(--accent-bg); color: #fff; box-shadow: inset 1px 1px .5px -.5px rgba(255, 255, 255, .6), inset -1px -1px .5px -.5px rgba(255, 255, 255, .25); }
 .theme-glass .go { background: var(--accent-bg); color: #fff; }
 /* capsule tab group with the active pill, like the iOS tab bar */
-.theme-glass .tabs { background: var(--card); border-radius: 999px; padding: 3px; box-shadow: var(--rim); }
+.theme-glass .tabs { background: rgba(255, 255, 255, .06); border-radius: 999px; padding: 3px; box-shadow: var(--spec-sm); }
 .theme-glass .tabs button { border-radius: 999px; width: 30px; }
-.theme-glass .tabs button.on { background: rgba(255, 255, 255, .14); color: var(--accent); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22); }
-.theme-glass .seg button.on { background: rgba(255, 255, 255, .16); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22); }
+.theme-glass .tabs button.on { background: rgba(255, 255, 255, .15); color: var(--accent); box-shadow: var(--spec-sm); }
+.theme-glass .seg button.on { background: rgba(255, 255, 255, .17); box-shadow: var(--spec-sm); }
 .theme-glass .app.active::after { background: #fff; }
 .theme-glass .sw.on { background: #30d158; }
 
@@ -445,12 +444,14 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
   --fg: #0b0b10; --dim: rgba(0, 0, 0, .55); --faint: rgba(0, 0, 0, .38);
   --card: rgba(255, 255, 255, .42); --card-hi: rgba(255, 255, 255, .7); --line: rgba(0, 0, 0, .08);
   --fill: #0a84ff;
-  --rim: inset 0 1px 0 rgba(255, 255, 255, .9), inset 0 0 0 1px rgba(255, 255, 255, .45), 0 1px 3px rgba(0, 0, 0, .08);
-  --rim-bg: linear-gradient(140deg, rgba(255, 255, 255, .95), rgba(255, 255, 255, .35) 35%, rgba(255, 255, 255, .25) 65%, rgba(255, 255, 255, .8));
 }
-.theme-glasslight .bg { background: linear-gradient(160deg, rgba(255, 255, 255, .55), rgba(225, 230, 240, .4) 50%, rgba(255, 255, 255, .5)), rgba(200, 205, 215, .45) !important; box-shadow: inset 0 16px 28px -20px rgba(255, 255, 255, .9); }
-.theme-glasslight.material-solid .bg { background: linear-gradient(160deg, #f6f7fa, #e4e7ee) !important; }
-.theme-glasslight .card { background: rgba(255, 255, 255, .35); }
+.theme-glasslight { --tint: rgba(255, 255, 255, .42); --spec: inset 1.5px 1.5px 1px -1px rgba(255, 255, 255, .95), inset -1.5px -1.5px 1px -1px rgba(255, 255, 255, .6), inset 0 0 22px rgba(255, 255, 255, .2); --spec-sm: inset 1px 1px .5px -.5px rgba(255, 255, 255, .95), inset -1px -1px .5px -.5px rgba(255, 255, 255, .5); }
+.theme-glasslight .bg { background: rgba(236, 239, 245, .85) !important; }
+.theme-glasslight .bg.wallglass::before { filter: blur(22px) saturate(1.5) brightness(1.08); }
+.theme-glasslight.material-solid { --tint: rgba(244, 246, 250, .82); }
+.theme-glasslight.material-album { --tint: rgba(255, 255, 255, .3); }
+.theme-glasslight .card { background: rgba(255, 255, 255, .32); }
+.theme-glasslight .tog, .theme-glasslight .pwb .c { background: rgba(255, 255, 255, .45); }
 .theme-glasslight .tabs button.on, .theme-glasslight .seg button.on { background: rgba(255, 255, 255, .85); }
 .theme-glasslight .meter, .theme-glasslight .prog, .theme-glasslight .sw { background: rgba(0, 0, 0, .1); }
 .theme-glasslight input[type=range]::-webkit-slider-runnable-track { background: linear-gradient(90deg, var(--fill) var(--p, 50%), rgba(0, 0, 0, .1) var(--p, 50%)); }
@@ -494,7 +495,7 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
 .pv-img { height: 112px; border-radius: 7px; background: rgba(255, 255, 255, .04); display: grid; place-items: center; overflow: hidden; }
 .pv-img img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .pv-img .pv-ic { width: 40px; height: 40px; opacity: .6; }
-.theme-glass .popbox { background: linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, 0) 40%), rgba(0, 0, 0, .94); box-shadow: var(--rim), 0 8px 22px rgba(0, 0, 0, .4); border-radius: 18px; }
+.theme-glass .popbox { background: linear-gradient(180deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, 0) 40%), rgba(8, 8, 10, .92); box-shadow: var(--spec), 0 8px 22px rgba(0, 0, 0, .4); border-radius: 18px; }
 .theme-glass .popbox.tip, .theme-glass .popbox button { border-radius: 999px; }
 .theme-glass .pv { border-radius: 14px; }
 .theme-glasslight .popbox { background: rgba(250, 250, 252, .96); color: #0b0b10; }
@@ -508,7 +509,7 @@ input[type=range].thin:hover::-webkit-slider-thumb { opacity: 1; }
 .toast.out { opacity: 0; transform: translateX(24px); }
 .toast .note-ic, .toast .note-ic img { width: 32px; height: 32px; }
 @keyframes toastin { from { opacity: 0; transform: translateY(16px) scale(.96); } }
-.theme-glass .toast { background: linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, 0) 40%), rgba(0, 0, 0, .94); box-shadow: var(--rim), 0 8px 22px rgba(0, 0, 0, .4); border-radius: 22px; }
+.theme-glass .toast { background: linear-gradient(180deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, 0) 40%), rgba(8, 8, 10, .92); box-shadow: var(--spec), 0 8px 22px rgba(0, 0, 0, .4); border-radius: 22px; }
 .theme-glasslight .toast { background: rgba(248, 248, 252, .96); color: #0b0b10; }
 
 /* ---------- Virtual desktops ---------- */

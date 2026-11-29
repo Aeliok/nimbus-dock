@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('nimbus', {
   updateCheck: inv('update:check'),
   updateInstall: inv('update:install'),
   peek: send('peek'),
+  glassRefresh: send('glass:refresh'),
   clipUse: inv('clip:use'),
   clipRemove: inv('clip:remove'),
   clipClear: inv('clip:clear'),

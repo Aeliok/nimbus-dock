@@ -43,13 +43,42 @@ function fit() {
   shell.style.height = h + 'px';
   clearTimeout(settleT);
   settleT = setTimeout(settle, 480); // settle anyway if the animation doesn't start (same size)
+  kickGlass();
 }
 function settle() {
   api.shellRect(rectOf(shellW, shellH), true, S.mode);
   reportMinRects();
 }
-window.addEventListener('resize', settle); // screen or scale changed
-api.on('hidden', (h) => { shell.classList.toggle('hidden', h); if (h) api.popHide(); });
+window.addEventListener('resize', () => { settle(); kickGlass(); }); // screen or scale changed
+api.on('hidden', (h) => { shell.classList.toggle('hidden', h); if (h) api.popHide(); kickGlass(); });
+
+// Liquid Glass: the wallpaper is drawn behind the shell at the exact spot it occupies on the desktop, then blurred in CSS.
+// While the shell morphs or slides its position is updated every frame so the blur stays aligned with the desktop.
+const GLASS_PAD = 40; // the blurred layer overflows the shell by this much (see .bg.wallglass::before) so its edges stay solid
+let glass = null, glassUntil = 0, glassRaf = 0;
+api.on('glass', (g) => {
+  glass = g;
+  const bg = $('.bg');
+  bg.classList.toggle('wallglass', !!g);
+  if (g) bg.style.setProperty('--wall', `url("${g.url}")`);
+  kickGlass();
+});
+function placeGlass() {
+  if (!glass) return;
+  const r = shell.getBoundingClientRect(), bg = $('.bg');
+  const k = Math.max(glass.dw / glass.iw, glass.dh / glass.ih), w = glass.iw * k, h = glass.ih * k; // wallpaper "fill" mode
+  const x0 = (glass.dw - w) / 2, y0 = (glass.dh - h) / 2;
+  bg.style.setProperty('--gw', w + 'px');
+  bg.style.setProperty('--gh', h + 'px');
+  bg.style.setProperty('--gx', (x0 - glass.left - r.left + GLASS_PAD) + 'px');
+  bg.style.setProperty('--gy', (y0 - glass.top - r.top + GLASS_PAD) + 'px');
+}
+function kickGlass(ms = 650) {
+  glassUntil = performance.now() + ms;
+  if (glassRaf) return;
+  const loop = () => { placeGlass(); glassRaf = performance.now() < glassUntil ? requestAnimationFrame(loop) : 0; };
+  glassRaf = requestAnimationFrame(loop);
+}
 shell.addEventListener('transitionend', (e) => {
   if (e.target !== shell || (e.propertyName !== 'width' && e.propertyName !== 'height')) return;
   clearTimeout(settleT); settleT = setTimeout(settle, 30);
@@ -1036,7 +1065,7 @@ function renderWalls(rebuild) {
       const d = el(`<div class="wall" title="${esc(w.name)}"><span class="ok">${ico('check', 10, 'stroke-width="3"')}</span></div>`);
       d.onclick = () => {
         if (i !== S.wallIdx) { S.wallIdx = i; renderWalls(); return; }
-        api.helper('wallset', { path: w.path }).then(() => { S.wallCur = w.path; renderWalls(); });
+        api.helper('wallset', { path: w.path }).then(() => { S.wallCur = w.path; renderWalls(); api.glassRefresh(); });
       };
       track.appendChild(d);
     });

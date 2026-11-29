@@ -172,6 +172,7 @@ function makeDock(ds, isPrimary) {
   d.win.webContents.on('did-finish-load', () => {
     d.win.setBounds(dockBounds(d)); setIgnore(d, true); d.win.showInactive();
     sendWindows();
+    sendGlass();
     if (d.primary) setupShell();
   });
   d.win.on('minimize', () => setTimeout(() => { d.win.restore(); d.win.showInactive(); }, 50)); // Win+D
@@ -187,7 +188,34 @@ function buildDocks() {
   if (panelDock && !docks.includes(panelDock)) panelDock = null;
   placeDocks();
 }
-function placeDocks() { for (const d of docks) d.win.setBounds(dockBounds(d)); setupWorkArea(); }
+function placeDocks() { for (const d of docks) d.win.setBounds(dockBounds(d)); setupWorkArea(); sendGlass(); }
+
+// ---------------------------------------------------------------- glass: the wallpaper behind each dock, for the blurred Liquid Glass look
+let wallImg = null; // { key, url, w, h }
+async function loadWallpaper() {
+  let p = await safe(call('wallget'));
+  const transcoded = path.join(process.env.APPDATA || '', 'Microsoft\\Windows\\Themes\\TranscodedWallpaper');
+  if (!p || !fs.existsSync(p)) p = fs.existsSync(transcoded) ? transcoded : null;
+  if (!p) { wallImg = null; return; }
+  const key = p + fs.statSync(p).mtimeMs;
+  if (wallImg?.key === key) return;
+  try {
+    const img = nativeImage.createFromBuffer(fs.readFileSync(p)); // by content: TranscodedWallpaper has no extension
+    if (img.isEmpty()) throw new Error('unreadable image');
+    const small = img.resize({ width: 960, quality: 'good' }), { width, height } = small.getSize();
+    wallImg = { key, url: 'data:image/jpeg;base64,' + small.toJPEG(82).toString('base64'), w: width, h: height };
+  } catch (e) { log('wallpaper: ' + e.message); wallImg = null; }
+}
+// each dock gets the wallpaper plus where its window sits on the screen (CSS px), to line the blur up with the desktop
+function sendGlass() {
+  const z = zoom();
+  for (const d of docks) {
+    if (!wallImg) { d.win.webContents.send('glass', null); continue; }
+    const ds = displayOf(d).bounds, b = d.win.getBounds();
+    d.win.webContents.send('glass', { url: wallImg.url, iw: wallImg.w, ih: wallImg.h, dw: ds.width / z, dh: ds.height / z, top: (b.y - ds.y) / z, left: (b.x - ds.x) / z });
+  }
+}
+async function refreshGlass() { const before = wallImg?.key; await loadWallpaper(); if (wallImg?.key !== before) sendGlass(); }
 // each dock only gets the windows on its own screen (with a single dock: all of them)
 function sendWindows() {
   if (docks.length < 2) { for (const d of docks) d.win.webContents.send('windows', S.windows); return; }
@@ -289,6 +317,7 @@ const hwndOf = (w) => { const b = w.getNativeWindowHandle(); return Number(b.len
 async function setupShell() {
   const d = primary();
   if (!d || !helper) return;
+  refreshGlass();
   await safe(call('init', { hwnd: hwndOf(d.win), exe: process.execPath }));
   const rep = await safe(call('taskbar', { show: !cfg.hideTaskbar }));
   if (rep) log(rep);
@@ -333,6 +362,7 @@ function peek(hwnd, on) {
   safe(call('peek', { hwnd, on, keep: on ? hwndOf(W.pop) : 0 }));
 }
 ipcMain.on('peek', (_e, hwnd, on) => peek(hwnd, on));
+ipcMain.on('glass:refresh', () => refreshGlass());
 
 // --- notification toasts: bottom right of the main screen, above the dock
 function placeToast(sz) {
@@ -354,6 +384,7 @@ function createWindows() {
   screen.on('display-added', buildDocks);
   screen.on('display-removed', buildDocks);
   setInterval(pollCursor, 30);
+  setInterval(refreshGlass, 20000); // wallpaper slideshows, Spotlight, changes from other apps
 }
 function applyZoom() {
   for (const w of [W.pop, W.toast, ...docks.map((d) => d.win)]) w.webContents.setZoomFactor(zoom());
