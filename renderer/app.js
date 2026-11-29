@@ -105,10 +105,12 @@ function openPanel(tab, how = 'click') {
   if (tab) selectTab(tab);
   if (S.mode !== 'panel') setMode('panel');
 }
+let trimT = 0;
 function closePanel() {
   if (S.mode !== 'panel') return;
   if (document.activeElement?.tagName === 'INPUT') document.activeElement.blur();
   setMode('bar');
+  clearTimeout(trimT); trimT = setTimeout(api.trimMemory, 8000); // free the panel's images once it's been closed for a while
 }
 api.on('openPanel', (tab) => openPanel(tab));
 api.on('closePanel', closePanel);
@@ -1174,7 +1176,7 @@ function renderSettings() {
     <div class="sws">${sw('snapEdge', 'Snap the dock to the screen edge')}${sw('reserveSpace', 'Keep maximized windows above the dock')}${sw('hideTaskbar', 'Replace the Windows taskbar')}${sw('multiMonitor', 'A dock on every screen')}${sw('winKeys', 'Win+A, Win+N, Win+V open Nimbus')}${sw('autostart', 'Start with Windows')}${sw('nimbusBanners', 'Notifications in Nimbus popups')}</div>
     <div class="grp wide"><span class="lbl">Google / Outlook calendars (secret iCal address, one per line)</span><textarea class="txt" data-ics rows="2" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics">${esc((c.icsUrls || []).join('\n'))}</textarea></div>
     <div class="grp"><span class="lbl">Dock apps</span><div class="row"><button class="chip" data-addapp>+ Add app</button><span class="sub">or drag them onto the dock</span></div></div>
-    <div class="grp"><span class="lbl">Windows integration</span><div class="row"><span class="sub" data-hstat>…</span><button class="chip" data-hlog>Open log</button><button class="chip" data-quit>Quit Nimbus</button></div></div>
+    <div class="grp"><span class="lbl">Windows integration</span><div class="row"><span class="sub" data-hstat>…</span><button class="chip" data-hlog>Open log</button><button class="chip" data-restart>Restart</button><button class="chip" data-quit>Quit</button></div></div>
     <div class="grp"><span class="lbl">Updates</span><div class="row"><span class="sub" data-ustat>…</span><button class="chip" data-uact hidden></button></div></div>
     <div class="grp"><span class="lbl">Settings backup</span><div class="row"><button class="chip" data-cexp>Export</button><button class="chip" data-cimp>Import</button><span class="sub" data-cmsg></span></div></div>`;
   api.helperRunning().then((on) => { const x = $('[data-hstat]'); if (x) x.textContent = on ? 'Active' : 'Not active'; });
@@ -1191,6 +1193,7 @@ function renderSettings() {
   city.addEventListener('change', () => saveCfg({ city: city.value.trim() }).then(() => loadWeather(true)));
   $('[data-addapp]').onclick = async () => { api.hold('input', true); addApps(await api.pickApps()); api.hold('input', false); };
   $('[data-quit]').onclick = () => api.quit();
+  $('[data-restart]').onclick = () => api.restart();
   const ics = $('[data-ics]');
   ics.addEventListener('change', () => saveCfg({ icsUrls: ics.value.split(/\s+/).filter((u) => /^(https?|webcal):\/\//i.test(u)) }).then(loadEvents));
   $('[data-cexp]').onclick = async () => { api.hold('input', true); const ok = await api.cfgExport(); api.hold('input', false); $('[data-cmsg]').textContent = ok ? 'Saved' : ''; };
@@ -1755,6 +1758,7 @@ const eventsOn = (day) => S.events.filter((e) => sameDay(e.start, day) || (e.all
   renderDesks();
   applyAccent();
   loadEvents();
+  setInterval(() => { if (S.mode !== 'panel') api.trimMemory(); }, 10 * 60000);
   setInterval(applyAccent, 30000); // the wallpaper can change (slideshow, other apps)
   setInterval(loadEvents, 15 * 60000);
   selectTab('home');

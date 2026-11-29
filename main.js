@@ -11,6 +11,9 @@ const { autoUpdater } = require('electron-updater');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('com.aeliok.nimbus');
+// lighter Chromium: no spare renderer kept ready, no media-key grabbing (Windows handles those), V8 tuned for size
+app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess,HardwareMediaKeyHandling,Translate,AutofillServerCommunication');
+app.commandLine.appendSwitch('js-flags', '--optimize-for-size');
 
 const BASE_ZOOM = 1.2; // Nimbus at 100% stays readable on high-resolution screens too
 const CFG_PATH = path.join(app.getPath('userData'), 'config.json');
@@ -134,7 +137,7 @@ function makeWin(file, opts = {}, query) {
   const w = new BrowserWindow({
     width: 200, height: 80, show: false, frame: false, transparent: true, resizable: false, movable: false,
     skipTaskbar: true, alwaysOnTop: true, hasShadow: false, focusable: false, backgroundColor: '#00000000',
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, backgroundThrottling: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, backgroundThrottling: false, spellcheck: false },
     ...opts,
   });
   w.setAlwaysOnTop(true, 'pop-up-menu');
@@ -376,8 +379,16 @@ ipcMain.on('peek', (_e, hwnd, on) => peek(hwnd, on));
 ipcMain.on('glass:refresh', () => refreshGlass());
 
 // --- notification toasts: bottom right of the main screen, above the dock
+// the toast window only exists while there are toasts (and a little after): it isn't kept in memory for nothing
+let toastQueue = [], toastEndT = null;
 function placeToast(sz) {
-  if (!sz.h) { W.toast.hide(); return; }
+  if (!W.toast) return;
+  clearTimeout(toastEndT); toastEndT = null;
+  if (!sz.h) {
+    W.toast.hide();
+    toastEndT = setTimeout(() => { toastEndT = null; if (W.toast && !W.toast.isVisible()) { W.toast.destroy(); W.toast = null; } }, 30000);
+    return;
+  }
   const d = primary(), ds = displayOf(d).bounds, z = zoom(), sb = d.win.getBounds();
   const top = d.barRect ? toScreen(d, d.barRect).y : sb.y + sb.height;
   const w = Math.round(sz.w * z), h = Math.round(sz.h * z);
@@ -385,11 +396,16 @@ function placeToast(sz) {
   if (!W.toast.isVisible()) W.toast.showInactive();
   W.toast.moveTop();
 }
-function toast(note) { if (W.toast) W.toast.webContents.send('toast', note); }
+function toast(note) {
+  clearTimeout(toastEndT); toastEndT = null;
+  if (W.toast && !W.toast.isDestroyed()) { if (W.toast.webContents.isLoading()) toastQueue.push(note); else W.toast.webContents.send('toast', note); return; }
+  toastQueue = [note];
+  W.toast = makeWin('toast.html');
+  W.toast.webContents.once('did-finish-load', () => { for (const n of toastQueue.splice(0)) W.toast.webContents.send('toast', n); });
+}
 
 function createWindows() {
   W.pop = makeWin('pop.html');
-  W.toast = makeWin('toast.html');
   buildDocks();
   screen.on('display-metrics-changed', placeDocks);
   screen.on('display-added', buildDocks);
@@ -398,7 +414,7 @@ function createWindows() {
   setInterval(refreshGlass, 20000); // wallpaper slideshows, Spotlight, changes from other apps
 }
 function applyZoom() {
-  for (const w of [W.pop, W.toast, ...docks.map((d) => d.win)]) w.webContents.setZoomFactor(zoom());
+  for (const w of [W.pop, W.toast, ...docks.map((d) => d.win)]) if (w && !w.isDestroyed()) w.webContents.setZoomFactor(zoom());
   placeDocks();
 }
 
@@ -719,6 +735,7 @@ ipcMain.handle('log:path', () => LOG_PATH);
 ipcMain.handle('helper:running', () => !!helper);
 ipcMain.on('log', (_e, line) => log('ui: ' + line));
 ipcMain.handle('quit', () => app.quit());
+ipcMain.handle('restart', () => { app.relaunch(); app.quit(); });
 
 async function iconFor(p) {
   let target = p;

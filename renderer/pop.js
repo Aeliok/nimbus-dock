@@ -1,6 +1,6 @@
 // Popup above the dock: app name, window previews, app menu, tray apps
 'use strict';
-let cfg, kind = null, data = null, leaveT = 0;
+let cfg, kind = null, data = null, leaveT = 0, trimT = 0;
 const pop = $('#pop');
 const force = reportSize(pop, (sz) => requestAnimationFrame(() => { api.popSize(sz); sendThumbs(); })); // shown only after the new content has been painted
 
@@ -44,7 +44,7 @@ pop.addEventListener('mouseover', (e) => {
   if (hw) peekT = setTimeout(() => { peeking = hw; api.peek(hw, true); }, 450);
 });
 pop.addEventListener('mouseleave', () => { clearTimeout(peekT); if (peeking) { peeking = 0; api.peek(0, false); } });
-api.on('pop:clear', () => { api.popThumbs([]); clearTimeout(peekT); peeking = 0; kind = null; pop.innerHTML = ''; requestAnimationFrame(() => requestAnimationFrame(api.popCleared)); });
+api.on('pop:clear', () => { api.popThumbs([]); clearTimeout(trimT); trimT = setTimeout(api.trimMemory, 8000); clearTimeout(peekT); peeking = 0; kind = null; pop.innerHTML = ''; requestAnimationFrame(() => requestAnimationFrame(api.popCleared)); });
 api.on('tray', (t) => { if (kind === 'tray') { data = t; render(); } }); // the tray updates while it's open
 
 pop.addEventListener('click', (e) => {

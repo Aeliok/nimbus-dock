@@ -1,10 +1,12 @@
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const { contextBridge, ipcRenderer, webUtils, webFrame } = require('electron');
 
 const inv = (ch) => (...a) => ipcRenderer.invoke(ch, ...a);
 const send = (ch) => (...a) => ipcRenderer.send(ch, ...a);
 
 contextBridge.exposeInMainWorld('nimbus', {
   cfgGet: inv('cfg:get'),
+  trimMemory: () => webFrame.clearCache(), // drops decoded images and other caches Chromium keeps around
+  restart: inv('restart'),
   cfgSet: inv('cfg:set'),
   state: inv('state'),
   helper: inv('helper'),
