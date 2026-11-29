@@ -27,7 +27,7 @@ const saveCfg = (patch) => api.cfgSet(patch).then((c) => { S.cfg = c; });
 // The main process receives the visible rectangle (during the animation, the union of both shapes),
 // which it uses to let clicks through outside the dock and to place popups and notifications.
 let shellW = 0, shellH = 0, settleT = 0;
-const gap = () => (S.cfg.layout === 'notch' ? 0 : 8);
+const gap = () => (S.cfg.layout === 'notch' || S.cfg.snapEdge ? 0 : 8);
 const rectOf = (w, h) => ({ x: Math.round((innerWidth - w) / 2), y: Math.round(innerHeight - gap() - h), w, h });
 function activeFace() {
   if (S.mode === 'panel') return $('#panel');
@@ -1144,7 +1144,7 @@ function renderSettings() {
     <div class="grp"><span class="lbl">Visibility</span>${seg('visibility', [['always', 'Always'], ['hover', 'On hover']])}</div>
     <div class="grp"><span class="lbl">Scale</span>${seg('scale', [[0.9, '90%'], [1, '100%'], [1.15, '115%'], [1.3, '130%']])}</div>
     <div class="grp"><span class="lbl">Accent color</span>${seg('accent', [['blue', 'Blue'], ['wallpaper', 'From wallpaper']])}</div>
-    <div class="grp" style="gap:7px">${sw('hideTaskbar', 'Replace the Windows taskbar')}${sw('multiMonitor', 'A dock on every screen')}${sw('winKeys', 'Win+A, Win+N, Win+V open Nimbus')}${sw('autostart', 'Start with Windows')}${sw('nimbusBanners', 'Notifications in Nimbus popups')}</div>
+    <div class="grp" style="gap:7px">${sw('snapEdge', 'Snap the dock to the screen edge')}${sw('hideTaskbar', 'Replace the Windows taskbar')}${sw('multiMonitor', 'A dock on every screen')}${sw('winKeys', 'Win+A, Win+N, Win+V open Nimbus')}${sw('autostart', 'Start with Windows')}${sw('nimbusBanners', 'Notifications in Nimbus popups')}</div>
     <div class="grp"><span class="lbl">Google / Outlook calendars (secret iCal address, one per line)</span><textarea class="txt" data-ics rows="2" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics">${esc((c.icsUrls || []).join('\n'))}</textarea></div>
     <div class="grp"><span class="lbl">Weather city (empty = automatic)</span><input class="txt" data-city value="${esc(c.city)}" placeholder="E.g. Milan"></div>
     <div class="grp"><span class="lbl">Dock apps</span><div class="row"><button class="chip" data-addapp>+ Add app</button><span class="sub">or drag them onto the dock</span></div></div>
@@ -1718,7 +1718,7 @@ const eventsOn = (day) => S.events.filter((e) => sameDay(e.start, day) || (e.all
   const st = await api.state();
   S.windows = st.windows || []; S.tray = st.tray || []; S.media = st.media; S.primary = st.primary; S.clips = st.clips || []; S.desktops = st.desktops;
   api.on('cfg', (c) => {
-    const relayout = c.layout !== S.cfg.layout;
+    const relayout = c.layout !== S.cfg.layout || !!c.snapEdge !== !!S.cfg.snapEdge;
     S.cfg = c;
     renderApps();
     applyAccent();

@@ -40,7 +40,7 @@ b { font-weight: 600; }
 /* ---------- Shell: the dock and the panel are the same morphing shape ----------
    Gap at the bottom in Floating mode, none in Notch mode. */
 body { --gap: 8px; }
-body.layout-notch { --gap: 0px; }
+body.layout-notch, body.snap { --gap: 0px; }
 #shell {
   position: absolute; left: 50%; bottom: var(--gap); transform: translateX(-50%);
   overflow: hidden; --radius: 24px; border-radius: var(--radius);
@@ -51,7 +51,9 @@ body.layout-notch { --gap: 0px; }
 #shell.hidden { transform: translate(-50%, calc(100% + 16px)); opacity: 0; pointer-events: none; transition: width .42s var(--ease), height .42s var(--ease), border-radius .42s var(--ease), transform .24s cubic-bezier(.4, 0, 1, 1), opacity .2s .04s; }
 #shell[data-mode="panel"] { --radius: 28px; }
 #shell.instant, #shell.instant .face { transition: none !important; }
-.layout-notch #shell { --radius: 18px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.layout-notch #shell { --radius: 18px; }
+/* touching the screen edge: square bottom corners */
+.layout-notch #shell, .snap #shell { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .layout-notch #shell[data-mode="panel"] { --radius: 26px; }
 .bg { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; transition: background .6s; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .07), inset 0 1px 0 rgba(255, 255, 255, .06); }
 .material-solid .bg { background: #000; }

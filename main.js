@@ -43,7 +43,7 @@ function loadConfig() {
   try { saved = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')); } catch { /* first run */ }
   cfg = {
     layout: 'floating', theme: 'nimbus', material: 'solid', visibility: 'always', scale: 1,
-    hideTaskbar: true, autostart: true, nimbusBanners: true, city: '', wallFolder: app.getPath('pictures'),
+    hideTaskbar: true, snapEdge: false, autostart: true, nimbusBanners: true, city: '', wallFolder: app.getPath('pictures'),
     pinned: null, reminders: [], shelf: [], notifSeen: 0, dismissedNotifs: [], startUsage: {},
     multiMonitor: true, winKeys: true, accent: 'blue', icsUrls: [], clipPins: [],
     ...saved,
@@ -430,7 +430,7 @@ ipcMain.handle('cfg:set', async (_e, patch) => {
   if ('hideTaskbar' in patch) { const rep = await safe(call('taskbar', { show: !cfg.hideTaskbar })); if (rep) log(rep); placeDocks(); }
   if ('scale' in patch) applyZoom();
   if ('multiMonitor' in patch) { buildDocks(); sendWindows(); }
-  if ('visibility' in patch || 'layout' in patch) { setupWorkArea(); updateDocks(); }
+  if ('visibility' in patch || 'layout' in patch || 'snapEdge' in patch) { setupWorkArea(); updateDocks(); }
   return cfg;
 });
 ipcMain.handle('state', (e) => ({ ...S, primary: !!dockOf(e)?.primary, clips }));
