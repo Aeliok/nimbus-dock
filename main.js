@@ -126,7 +126,7 @@ function onHelperEvent(ev, data) {
     case 'mousedown': outsideClick(data); break;
     case 'startkey': cursorDock()?.win.webContents.send('startkey'); break;
     case 'appkey': primary()?.win.webContents.send('appkey', data); break;
-    case 'winkey': cursorDock()?.win.webContents.send('openPanel', { A: 'controls', N: 'notifs', V: 'clipboard' }[data]); break;
+    case 'winkey': cursorDock()?.win.webContents.send('openPanel', { A: 'controls', N: 'notifs', V: 'clipboard', S: 'start' }[data]); break;
     case 'clip': readClipboard(); break;
     case 'desktops': S.desktops = data; broadcast('desktops', data); break;
     case 'attention': {

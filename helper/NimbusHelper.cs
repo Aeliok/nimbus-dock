@@ -396,7 +396,7 @@ static class Shell {
   public static volatile int StartPresses, AppKeySeq, AppKey;
   public static volatile bool HotKeysOn = true;
   public static readonly ConcurrentQueue<string> HotKeys = new ConcurrentQueue<string>();
-  static readonly Dictionary<uint, string> hot = new Dictionary<uint, string> { { 0x41, "A" }, { 0x4E, "N" }, { 0x56, "V" } };
+  static readonly Dictionary<uint, string> hot = new Dictionary<uint, string> { { 0x41, "A" }, { 0x4E, "N" }, { 0x56, "V" }, { 0x53, "S" }, { 0x51, "S" } }; // Win+S and Win+Q: search
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
   static bool Mods() { return (GetAsyncKeyState(0x10) & 0x8000) != 0 || (GetAsyncKeyState(0x11) & 0x8000) != 0 || (GetAsyncKeyState(0x12) & 0x8000) != 0; }
 
@@ -485,7 +485,7 @@ static class Shell {
           return new IntPtr(1);
         }
         else if (winDown && HotKeysOn && hot.ContainsKey(k.vkCode) && !Mods()) {
-          // Win+A, Win+N, Win+V open Nimbus panels (Controls, Notifications, Clipboard)
+          // Win+A, Win+N, Win+V, Win+S open Nimbus panels (Controls, Notifications, Clipboard, Start search)
           winAlone = false;
           if (down) { Mask(); HotKeys.Enqueue(hot[k.vkCode]); }
           return new IntPtr(1);

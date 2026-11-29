@@ -19,7 +19,7 @@ A custom dock that replaces the Windows taskbar.
 - **Themes:** Nimbus (OLED black), Dark glass and Light glass.
 - **Materials:** Solid, Smoked glass and Album art.
 - **Windows integration:**
-  - Windows key and Win+1…9, Win+A/N/V;
+  - Windows key and Win+1…9, Win+S/A/N/V;
   - tray icons and minimize animation onto dock icons;
   - window previews with Peek, jump-list menus with recent files;
   - virtual desktops, a dock on every monitor, Bluetooth batteries.
