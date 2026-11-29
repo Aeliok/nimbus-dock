@@ -2,6 +2,11 @@
 
 A custom dock that replaces the Windows taskbar.
 
+![Nimbus panel](docs/hero-panel.png)
+
+<p align="center"><img src="docs/hero.png" width="49%"> <img src="docs/notch.png" width="49%"></p>
+<p align="center"><sub>Floating dock · Notch pill</sub></p>
+
 - **Layouts:** Floating dock or Notch pill, morphing into a panel.
 - **Panel tabs:**
   - Start, with search across apps, files, settings, math, unit/currency conversions and commands;
@@ -15,6 +20,18 @@ A custom dock that replaces the Windows taskbar.
   - tray icons and minimize animation onto dock icons;
   - window previews with Peek, jump-list menus with recent files;
   - virtual desktops, a dock on every monitor, Bluetooth batteries.
+
+## Screenshots
+
+| Start | Controls |
+|---|---|
+| ![Start](docs/panel-start.png) | ![Controls](docs/panel-controls.png) |
+| **Music** | **System** |
+| ![Music](docs/panel-music.png) | ![System](docs/panel-monitor.png) |
+| **Calendar** | **Weather** |
+| ![Calendar](docs/panel-calendar.png) | ![Weather](docs/panel-weather.png) |
+| **Clipboard** | **Nimbus theme (OLED black)** |
+| ![Clipboard](docs/panel-clipboard.png) | ![Nimbus theme](docs/theme-nimbus.png) |
 
 ## Install
 Download `Nimbus-Setup.exe` from the latest [Release](https://github.com/Aeliok/nimbus-dock/releases/latest). Later versions install themselves (Settings → Updates).
