@@ -27,7 +27,7 @@ const saveCfg = (patch) => api.cfgSet(patch).then((c) => { S.cfg = c; });
 // The main process receives the visible rectangle (during the animation, the union of both shapes),
 // which it uses to let clicks through outside the dock and to place popups and notifications.
 let shellW = 0, shellH = 0, settleT = 0;
-const gap = () => (S.cfg.layout === 'notch' || S.cfg.snapEdge ? 0 : 8);
+const gap = () => (S.cfg.snapEdge ? 0 : 8);
 const rectOf = (w, h) => ({ x: Math.round((innerWidth - w) / 2), y: Math.round(innerHeight - gap() - h), w, h });
 function activeFace() {
   if (S.mode === 'panel') return $('#panel');
