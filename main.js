@@ -176,7 +176,7 @@ function makeDock(ds, isPrimary) {
     if (d.primary) setupShell();
   });
   d.win.on('minimize', () => setTimeout(() => { d.win.restore(); d.win.showInactive(); }, 50)); // Win+D
-  d.win.on('blur', () => { if (panelDock === d && !trayHold && Date.now() - openedAt > 800) closePanel(); });
+  d.win.on('blur', () => { if (panelDock === d && !trayHold && !holds.shelf && !holds.drag && Date.now() - openedAt > 800) closePanel(); });
   return d;
 }
 // one dock per screen: rebuilt when a monitor is plugged in or removed
@@ -254,8 +254,9 @@ function updateDock(d) {
   setHidden(d, !(open || d.hover || !auto || popDock === d));
 }
 
-// the panel closes when the mouse leaves (after entering it), on Esc, or when Nimbus loses focus
+// the panel closes on Esc, when Nimbus loses focus (not on the Shelf), or when the mouse leaves it if it was only opened by hovering
 let entered = false, closeT = null, trayHold = false, inputHold = false, openedAt = 0;
+const holds = { sticky: false, shelf: false, drag: false };
 function setPanel(d, open) {
   if (open && panelDock && panelDock !== d) panelDock.win.webContents.send('closePanel'); // one panel at a time
   if (!open && panelDock !== d) return;
@@ -265,12 +266,12 @@ function setPanel(d, open) {
   closePop();
   if (was && was !== d) { was.win.setFocusable(false); updateDock(was); }
   d.win.setFocusable(open);
-  if (open) {
+  if (open && !holds.drag) {
     openedAt = Date.now();
     d.win.focus();
     safe(call('focus', { hwnd: hwndOf(d.win) })); // even when opened with the Windows key while another app is in the foreground
-  } else {
-    inputHold = false;
+  } else if (!open) {
+    inputHold = false; holds.sticky = holds.shelf = holds.drag = false;
     safe(call('refocus'));
   }
   updateDock(d);
@@ -296,7 +297,7 @@ function pollCursor() {
     }
     if (panelDock === d) {
       if (over || overPop) { entered = true; trayHold = false; clearTimeout(closeT); closeT = null; }
-      else if (entered && !trayHold && !inputHold && !closeT) closeT = setTimeout(() => { closeT = null; closePanel(); }, cfg.layout === 'notch' ? 450 : 900);
+      else if (entered && !trayHold && !inputHold && !holds.sticky && !holds.shelf && !holds.drag && !closeT) closeT = setTimeout(() => { closeT = null; closePanel(); }, 700);
     }
   }
   if (popAnchor && popAutoHide && !overAny && !overPop) schedulePopHide();
@@ -449,7 +450,7 @@ ipcMain.on('shell:rect', (e, r, final, mode) => {
   }
 });
 ipcMain.on('shell:mode', (e, mode) => { const d = dockOf(e); if (d && (mode === 'panel') !== (panelDock === d)) setPanel(d, mode === 'panel'); });
-ipcMain.on('shell:hold', (_e, kind, on) => { if (kind === 'tray') trayHold = on; else inputHold = on; });
+ipcMain.on('shell:hold', (_e, kind, on) => { if (kind === 'tray') trayHold = on; else if (kind in holds) holds[kind] = !!on; else inputHold = on; });
 // icon positions (CSS px in the dock window) → physical pixels, for the minimize animation
 ipcMain.on('shell:minrects', (e, items, def) => {
   const d = dockOf(e);

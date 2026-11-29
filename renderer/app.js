@@ -97,8 +97,11 @@ function setMode(m) {
   fit();
   if (m === 'panel') refreshTab();
 }
-function openPanel(tab) {
+// opened on purpose (click, keys, drag) the panel stays until you click elsewhere or press Esc;
+// opened just by hovering the notch it closes again when the mouse leaves
+function openPanel(tab, how = 'click') {
   api.popHide();
+  if (S.mode !== 'panel') api.hold('sticky', how !== 'hover');
   if (tab) selectTab(tab);
   if (S.mode !== 'panel') setMode('panel');
 }
@@ -111,13 +114,14 @@ api.on('openPanel', (tab) => openPanel(tab));
 api.on('closePanel', closePanel);
 api.on('startkey', () => { if (S.mode === 'panel' && S.tab === 'start') closePanel(); else openPanel('start'); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePanel(); });
+$('#panel').addEventListener('pointerdown', () => api.hold('sticky', true)); // using a panel opened by hover keeps it open
 // while typing in a field the panel doesn't close when the mouse leaves
 document.addEventListener('focusin', (e) => { if ((e.target.tagName === 'INPUT' && e.target.type !== 'range') || e.target.tagName === 'TEXTAREA') api.hold('input', true); });
 document.addEventListener('focusout', (e) => { if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') api.hold('input', false); });
 
 // Notch: hovering the pill opens the panel
 let notchT = 0;
-$('.pill').addEventListener('mouseenter', () => { clearTimeout(notchT); notchT = setTimeout(() => { if (S.mode === 'bar') openPanel('home'); }, 180); });
+$('.pill').addEventListener('mouseenter', () => { clearTimeout(notchT); notchT = setTimeout(() => { if (S.mode === 'bar') openPanel('home', 'hover'); }, 180); });
 $('.pill').addEventListener('mouseleave', () => clearTimeout(notchT));
 
 // rectangle of an element to place popups: above the bar (dock) or above the element (panel)
@@ -292,14 +296,30 @@ function wireDrag(a) {
 }
 // drag an .exe/.lnk onto the dock to add it
 const bar = $('.bar');
-bar.addEventListener('dragover', (e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); $('#dock').classList.add('drop'); });
-bar.addEventListener('dragleave', () => $('#dock').classList.remove('drop'));
+bar.addEventListener('dragover', (e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); $('#dock').classList.add('drop'); springOver(); });
+bar.addEventListener('dragleave', () => { $('#dock').classList.remove('drop'); springOff(); });
 bar.addEventListener('drop', (e) => {
   if (!e.dataTransfer.types.includes('Files')) return;
-  e.preventDefault();
+  e.preventDefault(); springOff();
   $('#dock').classList.remove('drop');
   addApps([...e.dataTransfer.files].map((f) => api.filePath(f)));
 });
+// files held over the dock (or the notch) for a moment open the Shelf, so you can drop them there
+let springT = 0;
+function springOver() {
+  if (springT || S.mode === 'panel') return;
+  springT = setTimeout(() => { springT = 0; api.hold('drag', true); openPanel('shelf', 'drag'); }, 550);
+}
+function springOff() { clearTimeout(springT); springT = 0; }
+$('.pill').addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); springOver(); } });
+$('.pill').addEventListener('dragleave', springOff);
+$('#panel').addEventListener('dragover', (e) => { // files held over another tab: switch to the Shelf
+  if (!e.dataTransfer.types.includes('Files') || S.tab === 'shelf' || springT) return;
+  springT = setTimeout(() => { springT = 0; selectTab('shelf'); }, 550);
+});
+$('#panel').addEventListener('dragleave', (e) => { if (!e.relatedTarget) springOff(); });
+document.addEventListener('drop', () => api.hold('drag', false));
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) api.hold('drag', false); }); // the drag left the window
 function addApps(paths) {
   const add = paths.filter((p) => /\.(exe|lnk)$/i.test(p) && !S.cfg.pinned.some((x) => x.path.toLowerCase() === p.toLowerCase()))
     .map((p) => ({ name: cap(p.split('\\').pop().replace(/\.(exe|lnk)$/i, '')), path: p }));
@@ -391,7 +411,7 @@ const TABS_R = [['clipboard', 'clip', 'Clipboard and emoji (Win+V)'], ['notifs',
 for (const [list, box] of [[TABS_L, '#tabsLeft'], [TABS_R, '#tabsRight']]) {
   for (const [id, icon, title] of list) {
     const b = el(`<button data-tab="${id}" title="${title}">${ico(icon, 15)}</button>`);
-    b.onclick = () => selectTab(id);
+    b.onclick = () => (S.tab === id ? closePanel() : selectTab(id)); // the open tab's button closes the panel
     $(box).appendChild(b);
   }
 }
@@ -399,6 +419,7 @@ const body = $('#body');
 const tabEl = {};
 function selectTab(id) {
   S.tab = id;
+  api.hold('shelf', id === 'shelf'); // the Shelf stays open while you go and get files
   $$('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === id));
   $('.panel-inner').classList.toggle('cal-tab', id === 'calendar');
   Object.entries(tabEl).forEach(([k, t]) => t.classList.toggle('on', k === id));
