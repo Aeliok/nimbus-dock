@@ -1166,13 +1166,13 @@ function renderSettings() {
     <div class="grp"><span class="lbl">Layout</span>${seg('layout', [['floating', 'Floating'], ['notch', 'Notch']])}</div>
     <div class="grp"><span class="lbl">Theme</span>${seg('theme', [['nimbus', 'Nimbus'], ['glass', 'Dark glass'], ['glasslight', 'Light glass']])}</div>
     <div class="grp"><span class="lbl">Material</span>${seg('material', [['solid', 'Solid'], ['smoked', 'Smoked glass'], ['album', 'Album art']])}</div>
-    <div class="grp"><span class="lbl">Visibility</span>${seg('visibility', [['smart', 'Hide behind apps'], ['always', 'Always'], ['hover', 'On hover']])}</div>
     <div class="grp"><span class="lbl">Corners</span>${seg('corners', [['rounded', 'Rounded'], ['square', 'Square']])}</div>
+    <div class="grp"><span class="lbl">Visibility</span>${seg('visibility', [['smart', 'Hide behind apps'], ['always', 'Always'], ['hover', 'On hover']])}</div>
     <div class="grp"><span class="lbl">Scale</span>${seg('scale', [[0.9, '90%'], [1, '100%'], [1.15, '115%'], [1.3, '130%']])}</div>
     <div class="grp"><span class="lbl">Accent color</span>${seg('accent', [['blue', 'Blue'], ['wallpaper', 'From wallpaper']])}</div>
-    <div class="grp" style="gap:7px">${sw('snapEdge', 'Snap the dock to the screen edge')}${sw('reserveSpace', 'Keep maximized windows above the dock')}${sw('hideTaskbar', 'Replace the Windows taskbar')}${sw('multiMonitor', 'A dock on every screen')}${sw('winKeys', 'Win+A, Win+N, Win+V open Nimbus')}${sw('autostart', 'Start with Windows')}${sw('nimbusBanners', 'Notifications in Nimbus popups')}</div>
-    <div class="grp"><span class="lbl">Google / Outlook calendars (secret iCal address, one per line)</span><textarea class="txt" data-ics rows="2" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics">${esc((c.icsUrls || []).join('\n'))}</textarea></div>
     <div class="grp"><span class="lbl">Weather city (empty = automatic)</span><input class="txt" data-city value="${esc(c.city)}" placeholder="E.g. Milan"></div>
+    <div class="sws">${sw('snapEdge', 'Snap the dock to the screen edge')}${sw('reserveSpace', 'Keep maximized windows above the dock')}${sw('hideTaskbar', 'Replace the Windows taskbar')}${sw('multiMonitor', 'A dock on every screen')}${sw('winKeys', 'Win+A, Win+N, Win+V open Nimbus')}${sw('autostart', 'Start with Windows')}${sw('nimbusBanners', 'Notifications in Nimbus popups')}</div>
+    <div class="grp wide"><span class="lbl">Google / Outlook calendars (secret iCal address, one per line)</span><textarea class="txt" data-ics rows="2" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics">${esc((c.icsUrls || []).join('\n'))}</textarea></div>
     <div class="grp"><span class="lbl">Dock apps</span><div class="row"><button class="chip" data-addapp>+ Add app</button><span class="sub">or drag them onto the dock</span></div></div>
     <div class="grp"><span class="lbl">Windows integration</span><div class="row"><span class="sub" data-hstat>…</span><button class="chip" data-hlog>Open log</button><button class="chip" data-quit>Quit Nimbus</button></div></div>
     <div class="grp"><span class="lbl">Updates</span><div class="row"><span class="sub" data-ustat>…</span><button class="chip" data-uact hidden></button></div></div>
