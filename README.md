@@ -10,7 +10,7 @@ Clic destro su `build.bat` → Esegui come amministratore. L'installer è in `di
 
 ## Pubblicare una versione
 1. Aumenta `version` in `package.json` (es. `0.4.1`).
-2. Crea e spingi il tag corrispondente: `git tag v0.4.1 && git push origin v0.4.1`.
+2. Fai il commit su `main` (oppure avvia a mano: Actions → Release → Run workflow).
 3. GitHub Actions compila helper e installer e li pubblica in una Release; le copie installate di Nimbus si aggiornano da sole.
 
 ## Struttura

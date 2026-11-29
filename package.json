@@ -42,7 +42,8 @@
       {
         "provider": "github",
         "owner": "Aeliok",
-        "repo": "nimbus-dock"
+        "repo": "nimbus-dock",
+        "releaseType": "release"
       }
     ]
   },
