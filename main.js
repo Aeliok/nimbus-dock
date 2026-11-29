@@ -313,6 +313,7 @@ function placePop(sz) {
   const x = Math.round(Math.max(ds.x + 6, Math.min(cx - w / 2, ds.x + ds.width - w - 6)));
   W.pop.setBounds({ x, y: Math.round(b.y + r.top * z - h + 4 * z), width: w, height: h });
   if (!W.pop.isVisible()) { W.pop.showInactive(); updateDock(popDock); }
+  W.pop.moveTop(); // an open panel has focus and Windows raises it: bring the popup back above it
 }
 function schedulePopHide() { if (!popHideT) popHideT = setTimeout(() => { popHideT = null; closePop(); }, 280); }
 // the popup is emptied before hiding it: when it reopens Windows won't show the old content
@@ -341,6 +342,7 @@ function placeToast(sz) {
   const w = Math.round(sz.w * z), h = Math.round(sz.h * z);
   W.toast.setBounds({ x: ds.x + ds.width - w - Math.round(8 * z), y: Math.round(top - h + 4 * z), width: w, height: h });
   if (!W.toast.isVisible()) W.toast.showInactive();
+  W.toast.moveTop();
 }
 function toast(note) { if (W.toast) W.toast.webContents.send('toast', note); }
 
@@ -643,6 +645,7 @@ async function iconFor(p) {
       target = l.icon && fs.existsSync(l.icon) ? l.icon : l.target && fs.existsSync(l.target) ? l.target : p;
     }
   } catch { /* broken lnk: use the file itself */ }
+  if (!/^shell:/i.test(target) && !fs.existsSync(target)) return null;
   const hi = await safe(call('icon', { path: target, size: 64 }));
   if (hi) return hi;
   try { return (await app.getFileIcon(target, { size: 'large' })).toDataURL(); } catch { return null; }

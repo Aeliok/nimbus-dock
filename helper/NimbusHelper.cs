@@ -766,8 +766,8 @@ static class Media {
     string title = (string)WinRT.Get(p, "Title"), artist = (string)WinRT.Get(p, "Artist"), album = (string)WinRT.Get(p, "AlbumTitle");
     string key = title + "|" + artist + "|" + album;
     bool changed = false;
-    if (key != lastKey) { lastKey = key; thumbTries = 0; thumb = Thumb(WinRT.Get(p, "Thumbnail")); changed = true; }
-    else if (thumb == null && thumbTries < 5) { thumbTries++; thumb = Thumb(WinRT.Get(p, "Thumbnail")); changed = thumb != null; }
+    if (key != lastKey) { lastKey = key; thumbTries = 0; thumb = Thumb(propsType.GetProperty("Thumbnail").GetValue(p, null)); changed = true; }
+    else if (thumb == null && thumbTries < 5) { thumbTries++; thumb = Thumb(propsType.GetProperty("Thumbnail").GetValue(p, null)); changed = thumb != null; }
     var d = new Dictionary<string, object> {
       { "key", key }, { "title", title }, { "artist", artist }, { "album", album },
       { "app", (string)WinRT.Get(s, "SourceAppUserModelId") }, { "playing", playing },
@@ -781,17 +781,21 @@ static class Media {
   static string Thumb(object reference) {
     if (reference == null) return null;
     try {
-      object st = WinRT.Await(WinRT.Call(reference, "OpenReadAsync"), streamType);
+      // call through the interface: the reference may come back as a plain COM object without its class metadata
+      var refType = WinRT.T("Windows.Storage.Streams.IRandomAccessStreamReference", "Windows.Storage.Streams");
+      object st = WinRT.Await(refType.GetMethod("OpenReadAsync").Invoke(reference, null), streamType);
       var ext = Type.GetType("System.IO.WindowsRuntimeStreamExtensions, System.Runtime.WindowsRuntime, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089");
       var asStream = ext.GetMethods().First(m => m.Name == "AsStreamForRead" && m.GetParameters().Length == 1);
       using (var net = (Stream)asStream.Invoke(null, new[] { st }))
       using (var ms = new MemoryStream()) {
         net.CopyTo(ms);
         if (ms.Length == 0) return null;
-        string ct = Convert.ToString(WinRT.Get(st, "ContentType"));
-        return "data:" + (ct.Length > 0 ? ct : "image/jpeg") + ";base64," + Convert.ToBase64String(ms.ToArray());
+        // the image type comes from the file signature: ContentType isn't reachable through reflection on a WinRT COM object
+        var b = ms.ToArray();
+        string ct = b.Length > 4 && b[0] == 0x89 && b[1] == 0x50 ? "image/png" : b.Length > 4 && b[0] == 0x47 && b[1] == 0x49 ? "image/gif" : b.Length > 12 && b[8] == 0x57 && b[9] == 0x45 ? "image/webp" : b.Length > 2 && b[0] == 0x42 && b[1] == 0x4D ? "image/bmp" : "image/jpeg";
+        return "data:" + ct + ";base64," + Convert.ToBase64String(b);
       }
-    } catch (Exception e) { Program.Log("cover art not read: " + e.Message); return null; }
+    } catch (Exception e) { if (thumbTries == 0) Program.Log("cover art not read: " + e.Message); return null; }
   }
   public static bool Action(string action, double value) {
     object s = Session();
