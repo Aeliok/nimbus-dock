@@ -1141,7 +1141,7 @@ function renderSettings() {
     <div class="grp"><span class="lbl">Layout</span>${seg('layout', [['floating', 'Floating'], ['notch', 'Notch']])}</div>
     <div class="grp"><span class="lbl">Theme</span>${seg('theme', [['nimbus', 'Nimbus'], ['glass', 'Dark glass'], ['glasslight', 'Light glass']])}</div>
     <div class="grp"><span class="lbl">Material</span>${seg('material', [['solid', 'Solid'], ['smoked', 'Smoked glass'], ['album', 'Album art']])}</div>
-    <div class="grp"><span class="lbl">Visibility</span>${seg('visibility', [['always', 'Always'], ['hover', 'On hover']])}</div>
+    <div class="grp"><span class="lbl">Visibility</span>${seg('visibility', [['smart', 'Hide behind apps'], ['always', 'Always'], ['hover', 'On hover']])}</div>
     <div class="grp"><span class="lbl">Scale</span>${seg('scale', [[0.9, '90%'], [1, '100%'], [1.15, '115%'], [1.3, '130%']])}</div>
     <div class="grp"><span class="lbl">Accent color</span>${seg('accent', [['blue', 'Blue'], ['wallpaper', 'From wallpaper']])}</div>
     <div class="grp" style="gap:7px">${sw('snapEdge', 'Snap the dock to the screen edge')}${sw('reserveSpace', 'Keep maximized windows above the dock')}${sw('hideTaskbar', 'Replace the Windows taskbar')}${sw('multiMonitor', 'A dock on every screen')}${sw('winKeys', 'Win+A, Win+N, Win+V open Nimbus')}${sw('autostart', 'Start with Windows')}${sw('nimbusBanners', 'Notifications in Nimbus popups')}</div>

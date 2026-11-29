@@ -42,7 +42,7 @@ function loadConfig() {
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(CFG_PATH, 'utf8')); } catch { /* first run */ }
   cfg = {
-    layout: 'floating', theme: 'nimbus', material: 'solid', visibility: 'always', scale: 1,
+    layout: 'floating', theme: 'nimbus', material: 'solid', visibility: 'smart', scale: 1,
     hideTaskbar: true, snapEdge: false, reserveSpace: false, autostart: true, nimbusBanners: true, city: '', wallFolder: app.getPath('pictures'),
     pinned: null, reminders: [], shelf: [], notifSeen: 0, dismissedNotifs: [], startUsage: {},
     multiMonitor: true, winKeys: true, accent: 'blue', icsUrls: [], clipPins: [],
@@ -50,7 +50,7 @@ function loadConfig() {
   };
   const pick = (k, list) => { if (!list.includes(cfg[k])) cfg[k] = list[0]; };
   pick('layout', ['floating', 'notch']); pick('theme', ['nimbus', 'glass', 'glasslight']);
-  pick('material', ['solid', 'smoked', 'album']); pick('visibility', ['always', 'hover']);
+  pick('material', ['solid', 'smoked', 'album']); pick('visibility', ['smart', 'always', 'hover']);
   if (!(cfg.scale >= 0.75 && cfg.scale <= 2)) cfg.scale = 1;
   if (!cfg.pinned) cfg.pinned = defaultPinned();
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!cfg.autostart });
@@ -237,7 +237,7 @@ function setHidden(d, h) {
   d.hidden = h;
   d.win.webContents.send('hidden', h);
 }
-// visible: always (unless a maximized window covers the main dock) or only on hover; never over full-screen apps
+// visible: smart (hidden while an app window reaches into the dock area), always, or only on hover; never over full-screen apps
 function updateDocks() { for (const d of docks) updateDock(d); }
 function updateDock(d) {
   const open = panelDock === d;
@@ -250,7 +250,7 @@ function updateDock(d) {
   }
   clearTimeout(d.fsT); d.fsT = null;
   if (!d.win.isVisible()) d.win.showInactive(); // the last frame was already empty: no flicker
-  const auto = cfg.visibility === 'hover' || (d.primary && S.covered);
+  const auto = cfg.visibility === 'hover' || (cfg.visibility === 'smart' && d.primary && S.covered);
   setHidden(d, !(open || d.hover || !auto || popDock === d));
 }
 

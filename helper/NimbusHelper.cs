@@ -284,7 +284,8 @@ static class Win {
   // maximized foreground window covering the dock zone
   public static bool Covers(int[] zone) {
     IntPtr h = N.GetForegroundWindow();
-    if (zone == null || h == IntPtr.Zero || Ours(h) || !N.IsWindowVisible(h) || !N.IsZoomed(h)) return false;
+    // any foreground app window reaching down into the dock area (the desktop and the shell don't count)
+    if (zone == null || h == IntPtr.Zero || Ours(h) || !N.IsWindowVisible(h) || N.IsIconic(h) || N.IsShellClass(N.ClassOf(h))) return false;
     RECT r; N.GetWindowRect(h, out r);
     return r.bottom > zone[0] + 2 && r.top < zone[0] && r.right > zone[1] && r.left < zone[2];
   }
