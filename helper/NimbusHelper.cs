@@ -471,8 +471,9 @@ static class Shell {
       int msg = w.ToInt32();
       bool down = msg == 0x100 || msg == 0x104, up = msg == 0x101 || msg == 0x105;
       bool isWin = k.vkCode == 0x5B || k.vkCode == 0x5C, digit = k.vkCode >= 0x31 && k.vkCode <= 0x39;
-      if ((k.flags & 0x10) == 0 && Live.Osd && k.vkCode >= 0xAD && k.vkCode <= 0xAF) {
-        // volume keys: Nimbus changes the volume and shows it, Windows' own pop-up doesn't appear
+      if (Live.Osd && k.vkCode >= 0xAD && k.vkCode <= 0xAF) {
+        // volume keys: Nimbus changes the volume and shows it, Windows' own pop-up doesn't appear.
+        // Injected ones too: keyboard software (Logitech G Hub, Razer…) sends the volume keys that way
         if (down) { uint vk = k.vkCode; ThreadPool.QueueUserWorkItem((_) => Live.VolumeKey(vk)); }
         return new IntPtr(1);
       }
