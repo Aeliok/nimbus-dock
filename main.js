@@ -411,6 +411,8 @@ function showPop(d, kind, data, rect, autoHide = true) {
   popAutoHide = autoHide;
   clearTimeout(popHideT); popHideT = null;
   popAnchor = rect; popDock = d;
+  // owned by its dock: always drawn above it, even when an open panel has the focus and Windows raises the dock
+  if (W.pop.getParentWindow() !== d.win) W.pop.setParentWindow(d.win);
   W.pop.webContents.send('pop', { kind, data });
 }
 function placePop(sz) {
