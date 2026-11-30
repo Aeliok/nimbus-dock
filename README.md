@@ -16,6 +16,9 @@ A custom dock that replaces the Windows taskbar.
 - **Dynamic Island:** volume (replaces the Windows pop-up), timer, upcoming events, Bluetooth devices and new tracks.
 - **Dock icons:** bounce when an app asks for attention, unread badges, progress bars; Stacks (folders in the dock); window snapping from the app menu.
 - **Shelf:** Quick Look with Space; holding files over the dock opens it.
+- **App icons:** Original, Themed (accent colors, like Pixel), Glyph or Outline (like Niagara Launcher), adapting to dark and light themes.
+- **Audio:** volume of each app in Controls; mouse wheel on any slider.
+- **Reliability:** a watchdog restarts Nimbus if it stops responding; clicks Windows swallows are replayed.
 - **Themes:** Nimbus (OLED black), Dark glass and Light glass.
 - **Materials:** Solid, Smoked glass and Album art.
 - **Windows integration:**
