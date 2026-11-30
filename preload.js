@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('nimbus', {
   popHide: send('pop:hide'),
   popCleared: send('pop:cleared'),
   popThumbs: inv('pop:thumbs'),
+  down: send('shell:down'),
   toastSize: send('toast:size'),
   toastShow: send('toast:show'),
   appIcons: inv('apps:icons'),

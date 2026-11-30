@@ -782,11 +782,13 @@ static class ClickWatch {
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
   public static void Start() { var t = new Thread(Loop); t.IsBackground = true; t.Start(); }
   static void Loop() {
-    bool was = false;
+    int was = 0;
     while (true) {
-      Thread.Sleep(On ? 15 : 150);
-      bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0 || (GetAsyncKeyState(0x04) & 0x8000) != 0;
-      if (On && down && !was) { POINT p; N.GetCursorPos(out p); Program.Send(Watch.Ev("mousedown", new Dictionary<string, object> { { "x", p.x }, { "y", p.y } })); }
+      Thread.Sleep(On ? 10 : 150);
+      // 1 = left, 2 = right, 4 = middle
+      int down = ((GetAsyncKeyState(0x01) & 0x8000) != 0 ? 1 : 0) | ((GetAsyncKeyState(0x02) & 0x8000) != 0 ? 2 : 0) | ((GetAsyncKeyState(0x04) & 0x8000) != 0 ? 4 : 0);
+      int pressed = down & ~was;
+      if (On && pressed != 0) { POINT p; N.GetCursorPos(out p); Program.Send(Watch.Ev("mousedown", new Dictionary<string, object> { { "x", p.x }, { "y", p.y }, { "b", pressed } })); }
       was = down;
     }
   }

@@ -154,7 +154,7 @@ function onHelperEvent(ev, data) {
     }
     case 'fullscreen': S.fullscreen = data; updateDocks(); break;
     case 'covered': S.covered = data; updateDocks(); break;
-    case 'mousedown': outsideClick(data); break;
+    case 'mousedown': outsideClick(data); rescueClick(data); break;
     case 'startkey': cursorDock()?.win.webContents.send('startkey'); break;
     case 'appkey': primary()?.win.webContents.send('appkey', data); break;
     case 'winkey': cursorDock()?.win.webContents.send('openPanel', { A: 'controls', N: 'notifs', V: 'clipboard', S: 'start' }[data]); break;
@@ -314,7 +314,6 @@ function setPanel(d, open) {
   closePop();
   if (was && was !== d) { was.win.setFocusable(false); updateDock(was); }
   d.win.setFocusable(open);
-  safe(call('clickwatch', { on: open }));
   log(`panel ${open ? 'opened' : 'closed'} (sticky ${holds.sticky}, shelf ${holds.shelf}, drag ${holds.drag})`);
   if (open && !holds.drag) {
     openedAt = Date.now();
@@ -328,6 +327,26 @@ function setPanel(d, open) {
 }
 const closePanel = (why) => { if (!panelDock) return; log('panel closed: ' + (why || 'other')); panelDock.win.webContents.send('closePanel'); };
 // a click anywhere outside the open panel (and its popup) closes it, even if Nimbus never got the focus
+// Windows sometimes swallows clicks on Nimbus's non-activating windows (the dock, the previews): the cursor moves over
+// them fine but the click never arrives. The helper reports every mouse press while the cursor is over Nimbus; when the
+// page didn't see the press itself, the click is replayed in the page at the same spot.
+let watchOn = null;
+function setClickWatch(on) { if (on !== watchOn) { watchOn = on; safe(call('clickwatch', { on })); } }
+ipcMain.on('shell:down', (e) => { e.sender.nimbusDownAt = Date.now(); });
+function rescueClick(pt) {
+  const p = screen.screenToDipPoint(pt), at = Date.now();
+  let win = null;
+  if (W.pop?.isVisible() && inside(p, W.pop.getBounds())) win = W.pop;
+  else { const d = docks.find((x) => !x.hidden && x.win.isVisible() && inside(p, toScreen(x, x.rect))); if (d) win = d.win; }
+  if (!win) return;
+  const b = win.getBounds(), z = win.webContents.getZoomFactor(), wc = win.webContents;
+  const x = (p.x - b.x) / z, y = (p.y - b.y) / z, button = pt.b & 1 ? 0 : pt.b & 2 ? 2 : 1;
+  setTimeout(() => {
+    if (wc.isDestroyed() || (wc.nimbusDownAt || 0) > at - 400) return; // the page got it: nothing to do
+    log(`click rescued (${win === W.pop ? 'popup' : 'dock'} ${Math.round(x)},${Math.round(y)})`);
+    wc.send('synthclick', { x, y, button });
+  }, 180);
+}
 function outsideClick(pt) {
   if (!panelDock || holds.shelf || holds.drag || trayHold) return;
   const p = screen.screenToDipPoint(pt);
@@ -359,6 +378,7 @@ function pollCursor() {
   }
   if (popAnchor && popAutoHide && !overAny && !overPop) schedulePopHide();
   else clearTimeout(popHideT), popHideT = null;
+  setClickWatch(!!panelDock || overAny || !!overPop);
 }
 
 // reserved band at the bottom (main Floating dock, always visible, only if the user opts in) and the zone for smart auto-hide

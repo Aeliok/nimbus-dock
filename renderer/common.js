@@ -129,3 +129,14 @@ function ago(ms) {
   const d = new Date(ms);
   return `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}`;
 }
+
+// clicks Windows swallowed: the page tells Nimbus about every press it sees, and replays the ones it missed
+document.addEventListener('pointerdown', () => api.down(), true);
+api.on('synthclick', ({ x, y, button }) => {
+  const t = document.elementFromPoint(x, y);
+  if (!t) return;
+  const o = { bubbles: true, cancelable: true, clientX: x, clientY: y, button, view: window };
+  if (button === 2) t.dispatchEvent(new MouseEvent('contextmenu', o));
+  else if (button === 1) t.dispatchEvent(new MouseEvent('auxclick', o));
+  else { t.dispatchEvent(new PointerEvent('pointerdown', o)); t.dispatchEvent(new MouseEvent('click', o)); }
+});
