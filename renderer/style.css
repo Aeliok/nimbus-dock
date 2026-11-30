@@ -115,10 +115,12 @@ body.snap { --gap: 0px; }
 .app.drop-r { box-shadow: 4px 0 0 -1px var(--accent); }
 .run-sep { height: 22px; margin: 0 4px; }
 .sep { width: 1px; height: 20px; background: var(--line); margin: 0 5px; flex: none; }
+/* no divider lines in the dock: groups are kept apart by a little space only */
+.bar .sep, .pdock .sep, .run-sep { background: none !important; width: 0; }
 .dbtn { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; color: var(--dim); flex: none; }
 .dbtn:hover { background: var(--card); color: var(--fg); }
 .dbtn.wide { width: auto; padding: 0 9px; display: flex; gap: 6px; align-items: center; }
-#desktopBtn { width: 7px; height: 28px; margin-left: 4px; border-radius: 4px; border-left: 1px solid var(--line); flex: none; }
+#desktopBtn { width: 7px; height: 28px; margin-left: 4px; border-radius: 4px; flex: none; }
 #desktopBtn:hover { background: var(--card-hi); border-left-color: transparent; }
 .ti { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; }
 .ti:hover { background: var(--card-hi); }
@@ -649,7 +651,7 @@ img.art, .pill-art { cursor: pointer; }
 
 /* ---------- Stacks ---------- */
 #stacks, #panelStacks { display: flex; align-items: center; gap: 6px; }
-#stacks:not([hidden])::before, #panelStacks:not([hidden])::before { content: ""; width: 1px; height: 22px; background: var(--line); margin: 0 2px; }
+#stacks:not([hidden])::before, #panelStacks:not([hidden])::before { content: ""; width: 0; margin: 0 4px; }
 .popbox.stackp { width: 372px; padding: 8px; }
 .stk-h { gap: 6px; padding: 2px 4px 8px; }
 .stk-h .chip { display: inline-flex; align-items: center; gap: 5px; }
