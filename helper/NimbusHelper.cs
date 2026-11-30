@@ -345,7 +345,7 @@ static class Taskbar {
   // barely shows at sign-in) and only this value is put back when Nimbus is closed for good
   const string SaveKey = @"Software\Nimbus";
   static int SavedState {
-    get { using (var k = Registry.CurrentUser.OpenSubKey(SaveKey)) { var v = k?.GetValue("TaskbarState"); return v == null ? -1 : Convert.ToInt32(v); } }
+    get { using (var k = Registry.CurrentUser.OpenSubKey(SaveKey)) { var v = k == null ? null : k.GetValue("TaskbarState"); return v == null ? -1 : Convert.ToInt32(v); } }
     set { using (var k = Registry.CurrentUser.CreateSubKey(SaveKey)) { if (value < 0) k.DeleteValue("TaskbarState", false); else k.SetValue("TaskbarState", value, RegistryValueKind.DWord); } }
   }
   public static void Hide() {

@@ -15,6 +15,9 @@ if not exist "%WCS%\winCodeSign-2.6.0\rcedit-x64.exe" (
   if not exist "%WCS%\winCodeSign-2.6.0\rcedit-x64.exe" goto :err
 )
 
+echo Compiling the helper...
+"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /optimize+ /r:System.Data.dll /r:System.Drawing.dll /out:helper\NimbusHelper.exe helper\NimbusHelper.cs || goto :err
+
 echo Building the installer...
 call npm run dist || goto :err
 echo.
