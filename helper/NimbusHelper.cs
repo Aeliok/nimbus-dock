@@ -466,8 +466,8 @@ static class Shell {
     if (h == band && h != IntPtr.Zero) {
       if (m == 0x400 + 64) Live.SetProgress(w.ToInt64(), -1, l.ToInt64()); // SetProgressValue
       else if (m == 0x400 + 65) Live.SetProgress(w.ToInt64(), l.ToInt32(), -1); // SetProgressState
-      else if (m == 0x400 + 75) Live.SetOverlay(w.ToInt64(), l); // SetOverlayIcon: Discord's unread badge, etc.
-      else Live.Note(m);
+      else if (m == 0x400 + 79) Live.SetOverlay(w.ToInt64(), l); // SetOverlayIcon (icon; +85 brings its description): Discord's unread badge, etc.
+      else if (m >= 0x400) Live.Note(m);
       return IntPtr.Zero;
     }
     if (m == 0x4A) {

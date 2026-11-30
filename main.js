@@ -467,6 +467,7 @@ function placeToast(sz) {
   W.toast.moveTop();
 }
 function toast(note) {
+  log('banner from ' + (note.app || '?'));
   clearTimeout(toastEndT); toastEndT = null;
   if (W.toast && !W.toast.isDestroyed()) { if (W.toast.webContents.isLoading()) toastQueue.push(note); else W.toast.webContents.send('toast', note); return; }
   toastQueue = [note];
