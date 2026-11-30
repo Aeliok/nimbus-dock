@@ -228,7 +228,7 @@ async function updateDock() {
     missing.forEach((p, i) => iconCache.set(p, icons[i]));
     S.dockSig = '';
   }
-  if (S.cfg.iconTheme === 'themed' && typeof themeIcons === 'function') await themeIcons(items.map((it) => iconCache.get(it.path)));
+  if (typeof iconStyled === 'function' && iconStyled()) await themeIcons(items.map((it) => iconCache.get(it.path)));
   // apps live in the dock and, in Notch mode, in the strip at the bottom of the panel
   const boxes = [$('#apps'), $('#panelApps')];
   const sig = items.map((it) => it.key + (iconCache.get(it.path) ? '+' : '')).join('|') + (typeof iconThemeKey === 'function' ? iconThemeKey() : '');
@@ -1189,7 +1189,7 @@ function renderSettings() {
     <div class="grp"><span class="lbl">Visibility</span>${seg('visibility', [['smart', 'Hide behind apps'], ['always', 'Always'], ['hover', 'On hover']])}</div>
     <div class="grp"><span class="lbl">Scale</span>${seg('scale', [[0.9, '90%'], [1, '100%'], [1.15, '115%'], [1.3, '130%']])}</div>
     <div class="grp"><span class="lbl">Accent color</span>${seg('accent', [['blue', 'Blue'], ['wallpaper', 'From wallpaper']])}</div>
-    <div class="grp"><span class="lbl">App icons</span>${seg('iconTheme', [['original', 'Original'], ['themed', 'Themed']])}</div>
+    <div class="grp"><span class="lbl">App icons</span>${seg('iconTheme', [['original', 'Original'], ['themed', 'Themed'], ['glyph', 'Glyph'], ['outline', 'Outline']])}</div>
     <div class="grp"><span class="lbl">Weather city (empty = automatic)</span><input class="txt" data-city value="${esc(c.city)}" placeholder="E.g. Milan"></div>
     <div class="sws">${sw('island', 'Dynamic Island (volume, timer, events, devices)')}${sw('osd', 'Replace the Windows volume pop-up')}${sw('snapEdge', 'Snap the dock to the screen edge')}${sw('reserveSpace', 'Keep maximized windows above the dock')}${sw('hideTaskbar', 'Replace the Windows taskbar')}${sw('multiMonitor', 'A dock on every screen')}${sw('winKeys', 'Win+S, Win+A, Win+N, Win+V open Nimbus')}${sw('autostart', 'Start with Windows')}${sw('nimbusBanners', 'Notifications in Nimbus popups')}</div>
     <div class="grp wide"><span class="lbl">Google / Outlook calendars (secret iCal address, one per line)</span><textarea class="txt" data-ics rows="2" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics">${esc((c.icsUrls || []).join('\n'))}</textarea></div>

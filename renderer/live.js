@@ -148,9 +148,13 @@ function decorateApp(a, it) {
   }
 }
 
-// ================================================================ themed icons (like Pixel's): every app icon redrawn in two tones of the accent color
-// The icon's light parts become the background, its dark/colored parts the glyph, on a round (or square) plate.
+// ================================================================ icon styles
+// Themed (like Pixel's): two tones of the accent on a round/square plate. Glyph and Outline (like Niagara Launcher):
+// a white symbol, or just its outline, with no plate (black on Light glass).
+// The symbol comes from the icon itself: its light parts become holes, its dark/colored parts the shape.
 const themed = new Map();
+const ICON_STYLES = ['themed', 'glyph', 'outline'];
+const iconStyled = () => ICON_STYLES.includes(S.cfg?.iconTheme);
 function accentHsl() {
   const c = document.createElement('canvas').getContext('2d');
   c.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#0a84ff';
@@ -158,41 +162,79 @@ function accentHsl() {
   return rgb2hsl(r, g, b);
 }
 function iconThemeKey() {
-  if (S.cfg?.iconTheme !== 'themed') return '';
-  return `|t${Math.round(accentHsl()[0])}${S.cfg.theme === 'glasslight' ? 'l' : 'd'}${S.cfg.corners === 'square' ? 's' : 'r'}`;
+  if (!iconStyled()) return '';
+  const mode = S.cfg.iconTheme;
+  return `|${mode}|${mode === 'themed' ? Math.round(accentHsl()[0]) : ''}|${S.cfg.theme === 'glasslight' ? 'light' : 'dark'}|${S.cfg.corners === 'square' ? 'square' : 'round'}`;
 }
-const shownIcon = (src) => (src && S.cfg?.iconTheme === 'themed' && themed.get(src + iconThemeKey())) || src;
+const shownIcon = (src) => (src && iconStyled() && themed.get(src + iconThemeKey())) || src;
 async function themeIcons(srcs) {
   const key = iconThemeKey();
   await Promise.all([...new Set(srcs.filter(Boolean))].filter((s) => !themed.has(s + key)).map((s) => themeOne(s, key).then((u) => themed.set(s + key, u)).catch(() => themed.set(s + key, s))));
+}
+// the icon's shape as an alpha mask (0..255), size G: the icon's silhouette, with its minority contrasting parts
+// cut out as holes (Spotify: green disc, waves cut out; Discord: blue plate, controller cut out)
+function iconMask(img, G) {
+  const s = document.createElement('canvas'); s.width = s.height = G;
+  const sx = s.getContext('2d', { willReadFrequently: true }); sx.drawImage(img, 0, 0, G, G);
+  const d = sx.getImageData(0, 0, G, G).data, m = new Uint8ClampedArray(G * G);
+  const lum = (i) => (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+  // Otsu threshold on the luminance of the opaque pixels
+  const hist = new Array(64).fill(0); let n = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) { hist[Math.min(63, Math.floor(lum(i) * 64))]++; n++; }
+  let best = 0, th = 32, sumAll = 0;
+  for (let k = 0; k < 64; k++) sumAll += k * hist[k];
+  for (let k = 0, wB = 0, sB = 0; k < 64; k++) {
+    wB += hist[k]; if (!wB || wB === n) continue;
+    sB += k * hist[k];
+    const mB = sB / wB, mF = (sumAll - sB) / (n - wB), v = wB * (n - wB) * (mB - mF) ** 2;
+    if (v > best) { best = v; th = k + 0.5; }
+  }
+  let dark = 0, dSum = 0, lSum = 0;
+  for (let k = 0; k < 64; k++) { if (k < th) { dark += hist[k]; dSum += k * hist[k]; } else lSum += k * hist[k]; }
+  const light = n - dark, gap = light && dark ? (lSum / light - dSum / dark) / 64 : 0;
+  const t0 = th / 64, holesAreLight = dark >= light; // the smaller group is the detail
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+    let keep = 1;
+    if (gap > 0.18) { const u = (lum(i) - t0) / 0.06; keep = holesAreLight ? 1 - Math.min(1, Math.max(0, u + 0.5)) : Math.min(1, Math.max(0, u + 0.5)); }
+    m[j] = d[i + 3] * keep;
+  }
+  return m;
+}
+function erode(m, G, r) {
+  const o = new Uint8ClampedArray(G * G);
+  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+    let v = 255;
+    for (let dy = -r; dy <= r && v; dy++) for (let dx = -r; dx <= r; dx++) {
+      if (dx * dx + dy * dy > r * r) continue;
+      const xx = x + dx, yy = y + dy;
+      const a = xx < 0 || yy < 0 || xx >= G || yy >= G ? 0 : m[yy * G + xx];
+      if (a < v) v = a;
+    }
+    o[y * G + x] = v;
+  }
+  return o;
 }
 function themeOne(src, key) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const N = 96, G = 58, o = (N - G) / 2;
-      const [h] = accentHsl(), light = key.includes('l');
-      const plate = light ? `hsl(${h}, 62%, 88%)` : `hsl(${h}, 32%, 21%)`;
-      const ink = light ? [h, 55, 28] : [h, 85, 82];
-      // the icon's pixels: light parts → holes, the rest → glyph (soft threshold around the icon's own average)
+      const [, mode, , tone, shape] = key.split('|'), N = 96, light = tone === 'light';
+      const G = mode === 'themed' ? 58 : 82, o = (N - G) / 2;
+      let m = iconMask(img, G);
+      if (mode === 'outline') { const e = erode(m, G, 4); m = m.map((v, i) => Math.max(0, v - e[i])); }
+      const [h] = accentHsl();
+      const [ir, ig, ib] = mode === 'themed' ? hsl2rgb(...(light ? [h, 55, 28] : [h, 85, 82])) : light ? [20, 20, 24] : [255, 255, 255];
       const s = document.createElement('canvas'); s.width = s.height = G;
-      const sx = s.getContext('2d', { willReadFrequently: true }); sx.drawImage(img, 0, 0, G, G);
-      const px = sx.getImageData(0, 0, G, G), d = px.data;
-      let sum = 0, n = 0;
-      const lum = (i) => (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
-      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) { sum += lum(i); n++; }
-      const mean = n ? sum / n : 0.5;
-      const [ir, ig, ib] = hsl2rgb(...ink);
-      for (let i = 0; i < d.length; i += 4) {
-        const t = Math.min(1, Math.max(0, (mean + 0.1 - lum(i)) / 0.2)); // 1 = glyph, 0 = hole
-        d[i] = ir; d[i + 1] = ig; d[i + 2] = ib; d[i + 3] = Math.round(d[i + 3] * t);
-      }
+      const sx = s.getContext('2d'), px = sx.createImageData(G, G);
+      for (let j = 0; j < m.length; j++) { px.data[j * 4] = ir; px.data[j * 4 + 1] = ig; px.data[j * 4 + 2] = ib; px.data[j * 4 + 3] = m[j]; }
       sx.putImageData(px, 0, 0);
       const c = document.createElement('canvas'); c.width = c.height = N;
       const x = c.getContext('2d');
-      x.fillStyle = plate; x.beginPath();
-      if (key.includes('s')) x.roundRect(2, 2, N - 4, N - 4, 10); else x.arc(N / 2, N / 2, N / 2 - 2, 0, Math.PI * 2);
-      x.fill();
+      if (mode === 'themed') {
+        x.fillStyle = light ? `hsl(${h}, 62%, 88%)` : `hsl(${h}, 32%, 21%)`; x.beginPath();
+        if (shape === 'square') x.roundRect(2, 2, N - 4, N - 4, 10); else x.arc(N / 2, N / 2, N / 2 - 2, 0, Math.PI * 2);
+        x.fill();
+      }
       x.drawImage(s, o, o);
       resolve(c.toDataURL('image/png'));
     };
@@ -214,7 +256,7 @@ const stackIcons = new Map();
 async function renderStacks() {
   const list = S.cfg.stacks || [];
   for (const p of list) if (!stackIcons.has(p)) stackIcons.set(p, await api.fileIcon(p).catch(() => ''));
-  if (S.cfg.iconTheme === 'themed') await themeIcons([...stackIcons.values()]);
+  if (iconStyled()) await themeIcons([...stackIcons.values()]);
   for (const box of [$('#stacks'), $('#panelStacks')]) {
     box.innerHTML = '';
     box.hidden = !list.length;
