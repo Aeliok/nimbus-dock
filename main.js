@@ -170,6 +170,7 @@ function onHelperEvent(ev, data) {
       break;
     }
     case 'progress': S.progress = data || []; broadcast('progress', S.progress); break;
+    case 'overlays': S.overlays = data || []; broadcast('overlays', S.overlays); break;
     case 'volume': primary()?.win.webContents.send('island:volume', data); break;
     case 'peak': primary()?.win.webContents.send('peak', data); break;
   }

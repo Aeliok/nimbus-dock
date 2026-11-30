@@ -117,6 +117,8 @@ S.attn = new Set(); S.prog = new Map(); S.seen = {};
 const started = Date.now();
 api.on('attention', (list) => { S.attn = new Set(list || []); updateDock(); });
 api.on('progress', (list) => { S.prog = new Map((list || []).map((p) => [p.hwnd, p])); updateDock(); });
+S.ovl = new Map();
+api.on('overlays', (list) => { S.ovl = new Map((list || []).map((o) => [o.hwnd, o.icon])); updateDock(); });
 const stem = (p) => base(p).replace(/\.(exe|lnk)$/, '');
 function unreadFor(it) {
   const st = stem(it.wins[0]?.exe || it.path), nm = (it.name || '').toLowerCase().replace(/\s+/g, '');
@@ -132,7 +134,12 @@ function unreadFor(it) {
 function decorateApp(a, it) {
   const attn = it.wins.some((w) => S.attn.has(w.hwnd));
   a.classList.toggle('attn', attn);
-  const n = unreadFor(it);
+  // the app's own badge (Discord's unread count…) wins over the one counted from notifications
+  const ov = it.wins.map((w) => S.ovl.get(w.hwnd)).find(Boolean);
+  let oi = $('.badge-i', a);
+  if (ov && !oi) oi = a.appendChild(el('<img class="badge-i" alt="">'));
+  if (oi) { if (ov) { if (oi.getAttribute('src') !== ov) oi.src = ov; } else oi.remove(); }
+  const n = ov ? 0 : unreadFor(it);
   let b = $('.badge-n', a);
   if (n && !b) b = a.appendChild(el('<span class="badge-n"></span>'));
   if (b) { if (n) b.textContent = n > 99 ? '99+' : n; else b.remove(); }

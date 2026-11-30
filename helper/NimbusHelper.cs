@@ -466,6 +466,8 @@ static class Shell {
     if (h == band && h != IntPtr.Zero) {
       if (m == 0x400 + 64) Live.SetProgress(w.ToInt64(), -1, l.ToInt64()); // SetProgressValue
       else if (m == 0x400 + 65) Live.SetProgress(w.ToInt64(), l.ToInt32(), -1); // SetProgressState
+      else if (m == 0x400 + 75) Live.SetOverlay(w.ToInt64(), l); // SetOverlayIcon: Discord's unread badge, etc.
+      else Live.Note(m);
       return IntPtr.Zero;
     }
     if (m == 0x4A) {
@@ -667,6 +669,15 @@ static class Live {
       progVer++;
     }
   }
+  // badge icons apps put on their taskbar button (ITaskbarList3::SetOverlayIcon)
+  static readonly Dictionary<long, string> overlays = new Dictionary<long, string>();
+  static volatile int ovlVer; static int sentOvl = -1;
+  public static void SetOverlay(long hw, IntPtr icon) {
+    string png = icon == IntPtr.Zero ? null : Icons.FromHandle(icon);
+    lock (overlays) { if (png == null) overlays.Remove(hw); else overlays[hw] = png; ovlVer++; }
+  }
+  static readonly HashSet<uint> noted = new HashSet<uint>();
+  public static void Note(uint m) { lock (noted) if (noted.Add(m)) Program.Log("taskbar message " + (m - 0x400) + " (WM_USER+n)"); }
   public static void VolumeKey(uint vk) {
     try {
       if (vk == 0xAD) Audio.Mute = !Audio.Mute;
@@ -684,6 +695,11 @@ static class Live {
       sentProg = progVer; var list = new List<object>();
       lock (progress) foreach (var kv in progress) list.Add(new Dictionary<string, object> { { "hwnd", kv.Key }, { "state", kv.Value[0] }, { "value", kv.Value[1] } });
       Program.Send(Watch.Ev("progress", list));
+    }
+    if (ovlVer != sentOvl) {
+      sentOvl = ovlVer; var list = new List<object>();
+      lock (overlays) foreach (var kv in overlays.ToList()) { if (!N.IsWindow(new IntPtr(kv.Key))) { overlays.Remove(kv.Key); continue; } list.Add(new Dictionary<string, object> { { "hwnd", kv.Key }, { "icon", kv.Value } }); }
+      Program.Send(Watch.Ev("overlays", list));
     }
     if (tick % 2 == 0) {
       try {

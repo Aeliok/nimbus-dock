@@ -116,7 +116,8 @@ body.snap { --gap: 0px; }
 .run-sep { height: 22px; margin: 0 4px; }
 .sep { width: 1px; height: 20px; background: var(--line); margin: 0 5px; flex: none; }
 /* no divider lines in the dock: groups are kept apart by a little space only */
-.bar .sep, .pdock .sep, .run-sep { background: none !important; width: 0; }
+.bar .sep, .pdock .sep { background: none !important; width: 0; }
+.run-sep { display: none !important; } /* pinned and open apps side by side, no gap */
 .dbtn { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; color: var(--dim); flex: none; }
 .dbtn:hover { background: var(--card); color: var(--fg); }
 .dbtn.wide { width: auto; padding: 0 9px; display: flex; gap: 6px; align-items: center; }
@@ -642,6 +643,7 @@ img.art, .pill-art { cursor: pointer; }
 @keyframes nb-pulse { 50% { opacity: .35; } }
 .badge-n { position: absolute; top: -4px; right: -5px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; background: #ff3b30; color: #fff;
   font-size: 9.5px; font-weight: 700; line-height: 15px; text-align: center; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); pointer-events: none; }
+.badge-i { position: absolute; top: -4px; right: -5px; width: 15px !important; height: 15px !important; pointer-events: none; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .5)) !important; }
 .prg { position: absolute; left: 3px; right: 3px; bottom: -1px; height: 4px; border-radius: 4px; background: rgba(0, 0, 0, .55); overflow: hidden; pointer-events: none; }
 .prg b { display: block; height: 100%; background: #30d158; border-radius: inherit; transition: width .3s; }
 .prg.err b { background: #ff453a; } .prg.paused b { background: #ffd60a; }

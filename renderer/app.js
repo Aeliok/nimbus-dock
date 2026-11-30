@@ -1515,6 +1515,7 @@ const appLabel = (id) => appNames.get(id) || prettyApp(id);
 async function pollNotifs() {
   const list = await api.helper('notifs').catch(() => null);
   if (!list) return;
+  if (!S.notifAppsLogged && S.primary) { S.notifAppsLogged = true; api.log('apps in the notification list: ' + [...new Set(list.map((n) => n.app))].join(', ')); }
   const hidden = new Set(S.cfg.dismissedNotifs || []);
   S.notifs = list.filter((n) => !hidden.has(n.id)).map(parseNote).filter((n) => n.title || n.body);
   const newest = S.notifs.reduce((m, n) => Math.max(m, n.id), 0);
