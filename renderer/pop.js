@@ -49,10 +49,18 @@ function render() {
   }
   force();
 }
+const pvSig = (d) => d.wins.map((w) => w.hwnd + ':' + w.title + ':' + !!w.active).join('|');
 api.on('pop', (p) => {
-  const swap = kind === 'previews' && p.kind === 'previews';
-  if (swap) api.popThumbs([]); // the old previews must not show at the new place
-  kind = p.kind; data = p.data; clearTimeout(leaveT);
+  const prev = kind === 'previews' ? data : null;
+  clearTimeout(leaveT);
+  // the same app's previews again (its windows changed a little, or just a refresh): leave them alone if nothing changed
+  if (prev && p.kind === 'previews' && prev.path === p.data.path) {
+    if (pvSig(prev) === pvSig(p.data)) return;
+    kind = p.kind; data = p.data; render(); return;
+  }
+  const swap = !!prev && p.kind === 'previews'; // another app: the old previews must not show at the new place
+  if (swap) api.popThumbs([]);
+  kind = p.kind; data = p.data;
   render();
   pop.firstElementChild?.classList.toggle('swap', swap);
 });

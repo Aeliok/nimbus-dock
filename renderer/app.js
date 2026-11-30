@@ -284,6 +284,7 @@ function showHover(a) {
   lastPreview = Date.now();
   if (!it.wins.length) return; // no labels on the dock: only previews of open windows
   api.popShow('previews', {
+    path: it.path,
     icon: iconCache.get(it.path) || '',
     wins: it.wins.slice(0, 6).map((w) => ({ hwnd: w.hwnd, title: w.title, active: w.active })),
   }, anchorOf(a), true);

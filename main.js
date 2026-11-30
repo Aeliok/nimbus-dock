@@ -651,7 +651,7 @@ ipcMain.handle('apps:pick', async () => {
   return r.canceled ? [] : r.filePaths;
 });
 // live previews in the popup: DWM thumbnails of the windows, drawn by Windows into the popup (dwmapi via koffi)
-let dwm = null, thumbIds = [];
+let dwm = null, thumbIds = new Map(); // window → its DWM thumbnail
 function dwmApi() {
   if (dwm !== null) return dwm;
   try {
@@ -671,15 +671,15 @@ function dwmApi() {
 function setThumbs(items) {
   const api = dwmApi();
   if (!api) return false;
-  for (const t of thumbIds) api.unreg(t);
-  thumbIds = [];
-  if (!items.length || !popDock) return true;
+  // windows already shown keep their thumbnail (re-registering makes it blink); only the others change
+  const want = new Set(popDock ? items.map((i) => i.hwnd) : []);
+  for (const [hw, t] of thumbIds) if (!want.has(hw)) { api.unreg(t); thumbIds.delete(hw); }
+  if (!want.size) return true;
   const k = zoom() * displayOf(popDock).scaleFactor, dest = hwndOf(W.pop);
   for (const it of items) {
-    const out = [0];
-    if (api.reg(dest, it.hwnd, out) !== 0) continue;
-    const id = out[0], sz = {};
-    thumbIds.push(id);
+    let id = thumbIds.get(it.hwnd);
+    if (id == null) { const out = [0]; if (api.reg(dest, it.hwnd, out) !== 0) continue; id = out[0]; thumbIds.set(it.hwnd, id); }
+    const sz = {};
     // fit the window in its box, keeping its proportions
     const bw = (it.r - it.l) * k, bh = (it.b - it.t) * k;
     let w = bw, h = bh;
