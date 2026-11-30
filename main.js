@@ -91,6 +91,13 @@ function saveConfig() {
 let helper = null, helperSeq = 0;
 const waiting = new Map();
 const helperPath = () => (app.isPackaged ? path.join(process.resourcesPath, 'helper', 'NimbusHelper.exe') : path.join(__dirname, 'helper', 'NimbusHelper.exe'));
+// heartbeat for the helper's watchdog, plus a note in the log whenever the main process was stuck for a while
+let beatAt = Date.now();
+setInterval(() => {
+  const lag = Date.now() - beatAt - 3000; beatAt = Date.now();
+  if (lag > 2000) log(`main process was blocked for ${Math.round(lag / 1000)} s`);
+  if (helper) helper.stdin.write('{"id":0,"cmd":"ping","args":{}}\n');
+}, 3000);
 function startHelper() {
   log('starting helper');
   helper = spawn(helperPath(), [], { windowsHide: true });
@@ -369,7 +376,7 @@ async function setupShell() {
   const d = primary();
   if (!d || !helper) return;
   refreshGlass();
-  await safe(call('init', { hwnd: hwndOf(d.win), exe: process.execPath }));
+  await safe(call('init', { hwnd: hwndOf(d.win), exe: process.execPath, pid: process.pid }));
   const rep = await safe(call('taskbar', { show: !cfg.hideTaskbar }));
   if (rep) log(rep);
   await safe(call('banners', { off: !!cfg.nimbusBanners }));

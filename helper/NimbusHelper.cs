@@ -38,6 +38,7 @@ static class Program {
     string line;
     while ((line = input.ReadLine()) != null) {
       if (line.Trim().Length == 0) continue;
+      if (line.Contains("\"cmd\":\"ping\"")) { Watchdog.Ping(); continue; } // answered here, never queued behind other commands
       var msg = Json.Parse(line) as Dictionary<string, object>;
       if (msg != null) exec.Post(() => Commands.Run(msg));
     }
@@ -45,6 +46,7 @@ static class Program {
     try { Banners.Restore(); } catch { }
     try { Taskbar.Show(); } catch { }
     try { Shell.AppBarRemove(); } catch { }
+    Watchdog.Relaunch();
   }
 }
 
@@ -79,7 +81,7 @@ static class Commands {
 
   static object Dispatch(string cmd, Dictionary<string, object> a) {
     switch (cmd) {
-      case "init": Shell.Self = L(a, "hwnd"); Win.SelfExe = S(a, "exe"); return true;
+      case "init": Shell.Self = L(a, "hwnd"); Win.SelfExe = S(a, "exe"); Watchdog.Start((int)L(a, "pid"), S(a, "exe")); return true;
       case "taskbar": if (B(a, "show")) Taskbar.Show(); else Taskbar.Hide(); return Taskbar.Report();
       case "sessionend": Taskbar.SessionEnding = true; return true;
       case "appbar": return Shell.AppBar((int)L(a, "left"), (int)L(a, "right"), (int)L(a, "bottom"), (int)L(a, "height"));
@@ -739,6 +741,38 @@ static class Live {
   }
   delegate bool MonEnum(IntPtr m, IntPtr dc, ref RECT r, IntPtr d);
   [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonEnum cb, IntPtr d);
+}
+
+// If Nimbus stops answering (its main process frozen: the dock no longer reacts to clicks), restart it.
+// Nimbus pings every few seconds; a sleep/hibernate pause is not counted as a freeze.
+static class Watchdog {
+  static DateTime last = DateTime.UtcNow; static int pid; static string exe; static bool started;
+  public static volatile bool Restarting;
+  public static void Relaunch() {
+    if (!Restarting) return;
+    Thread.Sleep(1500);
+    try { System.Diagnostics.Process.Start(exe, "--restarted"); } catch (Exception ex) { Program.Log("watchdog: " + ex.Message); }
+  }
+  public static void Ping() { last = DateTime.UtcNow; }
+  public static void Start(int p, string e) {
+    if (started || p <= 0 || string.IsNullOrEmpty(e)) return;
+    started = true; pid = p; exe = e; last = DateTime.UtcNow;
+    var t = new Thread(() => {
+      var tick = DateTime.UtcNow;
+      while (true) {
+        Thread.Sleep(5000);
+        var now = DateTime.UtcNow;
+        if ((now - tick).TotalSeconds > 15) last = now; // the PC was asleep
+        tick = now;
+        if ((now - last).TotalSeconds < 25) continue;
+        Program.Log("watchdog: Nimbus stopped responding, restarting it");
+        Restarting = true; // the helper's exit path starts Nimbus again once the old one is gone
+        try { System.Diagnostics.Process.GetProcessById(pid).Kill(); } catch (Exception ex) { Program.Log("watchdog: " + ex.Message); }
+        return;
+      }
+    });
+    t.IsBackground = true; t.Start();
+  }
 }
 
 // mouse buttons pressed anywhere while a Nimbus panel is open, so a click outside closes it
