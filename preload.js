@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld('nimbus', {
   appIcons: inv('apps:icons'),
   exeNames: inv('apps:exeNames'),
   launch: inv('apps:launch'),
+  startPinPath: inv('start:pinpath'),
+  showInFolder: inv('show:folder'),
   pickApps: inv('apps:pick'),
   previews: inv('previews'),
   startApps: inv('start:apps'),

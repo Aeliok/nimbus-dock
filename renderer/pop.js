@@ -29,6 +29,11 @@ function render() {
       <button data-act="new">${ico('plus', 13)}${n ? 'New window' : 'Open'}</button>
       <button data-act="pin">${ico('pin', 13)}${data.pinned ? 'Unpin from dock' : 'Pin to dock'}</button>
       ${n ? `<button class="danger" data-act="close">${ico('x', 13)}${n > 1 ? `Close all windows (${n})` : 'Close window'}</button>` : ''}</div>`;
+  } else if (kind === 'startctx') {
+    pop.innerHTML = `<div class="popbox menu">
+      <button data-sc="pin">${ico('pin', 13)}${data.pinned ? 'Unpin from dock' : 'Pin to dock'}</button>
+      <button data-sc="open">${ico('plus', 13)}Open</button>
+      ${data.file ? `<button data-sc="loc">${ico('folder', 13)}Open file location</button>` : ''}</div>`;
   } else if (kind === 'stack') {
     pop.innerHTML = `<div class="popbox stackp">
       <div class="row stk-h"><b class="ellip grow">${esc(data.name)}</b><button class="chip" data-sopen>${ico('folder', 12)} Open</button><button class="chip" data-sremove title="Remove from the dock">${ico('x', 12)}</button></div>
@@ -88,6 +93,14 @@ pop.addEventListener('click', (e) => {
     clearTimeout(peekT);
     if (peeking) { peeking = 0; api.peek(0, false); }
     api.helper('winact', { hwnd: +pv.dataset.hw, toggle: false });
+    api.popHide();
+    return;
+  }
+  const sc = e.target.closest('[data-sc]')?.dataset.sc;
+  if (sc) {
+    if (sc === 'pin') api.cfgSet({ pinned: data.pinned ? cfg.pinned.filter((p) => p.path.toLowerCase() !== data.path.toLowerCase()) : [...cfg.pinned, { name: data.name, path: data.path }] });
+    if (sc === 'open') (data.id ? api.startLaunch(data.id) : api.launch(data.path));
+    if (sc === 'loc') api.showInFolder(data.path);
     api.popHide();
     return;
   }

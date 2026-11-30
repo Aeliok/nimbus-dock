@@ -645,7 +645,29 @@ ipcMain.handle('apps:exeNames', (_e, paths) => paths.map((p) => {
   try { if (p.toLowerCase().endsWith('.lnk')) p = shell.readShortcutLink(p).target || p; } catch { /* broken lnk */ }
   return path.basename(p).toLowerCase();
 }));
-ipcMain.handle('apps:launch', (_e, p) => shell.openPath(p));
+ipcMain.handle('apps:launch', (_e, p) => (/^shell:/i.test(p) ? run(`explorer.exe "${p.replace(/"/g, '')}"`) : shell.openPath(p)));
+// what to pin for an app of the Start list: its .exe, else its Start menu shortcut, else its Start entry (Store apps)
+const KNOWN = { '{6D809377-6AF0-444B-8957-A3773F02200E}': process.env.ProgramW6432 || process.env.ProgramFiles, '{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}': process.env['ProgramFiles(x86)'],
+  '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}': path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'), '{F38BF404-1D43-42F2-9305-67DE0B28FC23}': process.env.SystemRoot };
+function findLnk(dir, name, depth = 0) {
+  let items = [];
+  try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch { return null; }
+  const hit = items.find((f) => f.isFile() && f.name.toLowerCase() === name.toLowerCase() + '.lnk');
+  if (hit) return path.join(dir, hit.name);
+  if (depth < 3) for (const f of items) if (f.isDirectory()) { const r = findLnk(path.join(dir, f.name), name, depth + 1); if (r) return r; }
+  return null;
+}
+ipcMain.handle('show:folder', (_e, p) => shell.showItemInFolder(p));
+ipcMain.handle('start:pinpath', (_e, id, name) => {
+  const g = id.match(/^(\{[0-9A-F-]+\})\\(.+)$/i);
+  const p = g && KNOWN[g[1].toUpperCase()] ? path.join(KNOWN[g[1].toUpperCase()], g[2]) : id;
+  if (/^[a-z]:\\/i.test(p) && fs.existsSync(p)) return p;
+  for (const root of [path.join(process.env.APPDATA || '', 'Microsoft\\Windows\\Start Menu\\Programs'), path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft\\Windows\\Start Menu\\Programs')]) {
+    const l = findLnk(root, name);
+    if (l) return l;
+  }
+  return 'shell:AppsFolder\\' + id;
+});
 ipcMain.handle('apps:pick', async () => {
   const r = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'], filters: [{ name: 'App', extensions: ['exe', 'lnk'] }] });
   return r.canceled ? [] : r.filePaths;

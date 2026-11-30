@@ -137,7 +137,6 @@ function anchorOf(node) {
 
 // ================================================================ dock
 $('#startBtn').innerHTML = ico('win', 18);
-$('#searchBtn').innerHTML = ico('search', 17);
 $('#panelBtn').innerHTML = ico('widgets', 18);
 $('#quickBtn').innerHTML = ico('wifi', 15) + ico('vol', 15);
 $('#notifBtn').innerHTML = ico('bell', 16);
@@ -145,7 +144,6 @@ for (const b of $$('.chev')) b.innerHTML = ico('up', 15);
 $('#panelDesktop').innerHTML = ico('monitor', 15);
 $('#startBtn').onclick = () => openPanel('start');
 $('#startBtn').oncontextmenu = (e) => { e.preventDefault(); api.helper('keys', { vks: [0x5b] }); }; // Windows Start
-$('#searchBtn').onclick = () => openPanel('start');
 $('#panelBtn').onclick = () => openPanel(S.tab === 'start' ? 'home' : S.tab);
 $('#quickBtn').onclick = () => openPanel('controls');
 $('#notifBtn').onclick = () => openPanel('notifs');
@@ -601,7 +599,18 @@ function wireTabs() {
     const sa = t.closest('[data-si]');
     if (sa) runStart(startShown[+sa.dataset.si]);
   });
-  body.addEventListener('contextmenu', (e) => {
+  body.addEventListener('contextmenu', async (e) => {
+    // Start: right-click an app (or a program found by search) to pin it to the dock
+    const sa = e.target.closest('.sapp[data-si]');
+    if (sa) {
+      e.preventDefault();
+      const it = startShown[+sa.dataset.si];
+      if (!it || !(it.kind === 'app' || (it.kind === 'file' && /\.(exe|lnk)$/i.test(it.path)))) return;
+      const p = it.kind === 'app' ? await api.startPinPath(it.id, it.name) : it.path;
+      const pinned = S.cfg.pinned.some((x) => x.path.toLowerCase() === p.toLowerCase());
+      api.popShow('startctx', { name: it.name, path: p, id: it.id || '', pinned, file: /^[a-z]:\\/i.test(p) }, anchorOf(sa), false);
+      return;
+    }
     const r = e.target.closest('[data-radio]');
     if (r) { e.preventDefault(); api.open(r.dataset.radio === 'bt' ? 'ms-settings:bluetooth' : 'ms-settings:network-wifi'); closePanel(); }
   });
