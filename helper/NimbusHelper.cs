@@ -81,6 +81,7 @@ static class Commands {
     switch (cmd) {
       case "init": Shell.Self = L(a, "hwnd"); Win.SelfExe = S(a, "exe"); return true;
       case "taskbar": if (B(a, "show")) Taskbar.Show(); else Taskbar.Hide(); return Taskbar.Report();
+      case "sessionend": Taskbar.SessionEnding = true; return true;
       case "appbar": return Shell.AppBar((int)L(a, "left"), (int)L(a, "right"), (int)L(a, "bottom"), (int)L(a, "height"));
       case "appbarRemove": Shell.AppBarRemove(); return true;
       case "clickwatch": ClickWatch.On = B(a, "on"); return true;
@@ -90,7 +91,9 @@ static class Commands {
       case "dockzone": Watch.Zone = new[] { (int)L(a, "top"), (int)L(a, "left"), (int)L(a, "right") }; return true;
       case "minrects": Shell.SetMinRects(Arr(a, "hw"), Arr(a, "r"), Arr(a, "d")); return true;
       case "keys": Win.Keys(Arr(a, "vks").Select(x => (byte)x).ToArray()); return true;
-      case "winact": Extra.Peek(0, false, 0); Win.Activate(L(a, "hwnd"), B(a, "toggle")); return true; // a Peek still on would undo the activation
+      case "winact": // a Peek still on would undo the activation: end it and let Windows restore the other windows first
+        if (Extra.PeekOn) { Extra.Peek(0, false, 0); Thread.Sleep(90); }
+        Win.Activate(L(a, "hwnd"), B(a, "toggle")); return true;
       case "winclose": foreach (var h in Arr(a, "hwnds")) Win.Close(h); return true;
       case "focus": Win.ForceForeground(new IntPtr(L(a, "hwnd"))); return true;
       case "refocus": Win.Refocus(); return true;
@@ -257,7 +260,9 @@ static class Win {
       N.keybd_event(0x12, 0, 0, UIntPtr.Zero); N.keybd_event(0x12, 0, 2, UIntPtr.Zero);
       N.SetForegroundWindow(h);
     }
+    if (N.GetForegroundWindow() != h) SwitchToThisWindow(h, true); // last resort, like Alt+Tab
   }
+  [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h, bool altTab);
   // panel closed: bring back the last used app (if focus stayed on Nimbus)
   public static void Refocus() {
     IntPtr fg = N.GetForegroundWindow();
@@ -334,19 +339,32 @@ static class Taskbar {
       N.ShowWindow(t, show ? 5 : 0);
     }
   }
+  // the user's own taskbar setting, saved once: auto-hide is left on across restarts (so Windows' taskbar
+  // barely shows at sign-in) and only this value is put back when Nimbus is closed for good
+  const string SaveKey = @"Software\Nimbus";
+  static int SavedState {
+    get { using (var k = Registry.CurrentUser.OpenSubKey(SaveKey)) { var v = k?.GetValue("TaskbarState"); return v == null ? -1 : Convert.ToInt32(v); } }
+    set { using (var k = Registry.CurrentUser.CreateSubKey(SaveKey)) { if (value < 0) k.DeleteValue("TaskbarState", false); else k.SetValue("TaskbarState", value, RegistryValueKind.DWord); } }
+  }
   public static void Hide() {
     if (!Hidden) {
-      prevState = State();
-      // "auto-hide": the taskbar takes no space. Explorer only applies it while the taskbar is visible.
-      Visible(true); SetState(1); Thread.Sleep(600);
+      int cur = State();
+      prevState = SavedState >= 0 ? SavedState : cur;
+      if (SavedState < 0) SavedState = cur;
+      // "auto-hide": the taskbar takes no space. Explorer only applies it while the taskbar is visible,
+      // so it's shown for a moment only when it isn't auto-hiding already
+      if ((cur & 1) == 0) { Visible(true); SetState(1); Thread.Sleep(600); }
     }
     Hidden = true;
     Visible(false);
   }
+  public static volatile bool SessionEnding; // Windows is shutting down / signing out: leave things for the next start
   public static void Show() {
     if (!Hidden) return;
     Hidden = false;
+    if (SessionEnding) return;
     if (prevState >= 0) SetState(prevState);
+    SavedState = -1;
     Visible(true);
   }
   public static void KeepHidden() {
@@ -1358,7 +1376,9 @@ static class Desktops {
 static class Extra {
   // window preview on the desktop (like hovering Windows taskbar thumbnails); undocumented DWM API
   [DllImport("dwmapi.dll", EntryPoint = "#113")] static extern int DwmpActivateLivePreview(int on, IntPtr hwnd, IntPtr topmost, uint type, IntPtr reserved);
+  public static volatile bool PeekOn;
   public static void Peek(long hwnd, bool on, long keep) {
+    PeekOn = on;
     try { DwmpActivateLivePreview(on ? 1 : 0, on ? new IntPtr(hwnd) : IntPtr.Zero, new IntPtr(keep), 3, IntPtr.Zero); } catch (Exception e) { Program.Log("peek: " + e.Message); }
   }
 

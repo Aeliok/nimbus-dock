@@ -6,6 +6,7 @@ const force = reportSize(pop, (sz) => requestAnimationFrame(() => { api.popSize(
 
 // live window previews: Windows draws them (DWM thumbnails) into the boxes; a one-off capture only if that isn't available
 async function sendThumbs() {
+  if (pop.firstElementChild?.classList.contains('swap')) await new Promise((r) => setTimeout(r, 90)); // let the new box fade in first
   const boxes = kind === 'previews' ? $$('.pv-img[data-thumb]') : [];
   const items = boxes.map((b) => { const r = b.getBoundingClientRect(); return { hwnd: +b.dataset.thumb, l: r.left, t: r.top, r: r.right, b: r.bottom }; });
   if (await api.popThumbs(items) || !items.length) return;
@@ -17,7 +18,7 @@ function render() {
   if (kind === 'tip') pop.innerHTML = `<div class="popbox tip">${esc(data.text)}</div>`;
   else if (kind === 'previews') {
     pop.innerHTML = `<div class="popbox pvs">${data.wins.map((w) => `<div class="pv${w.active ? ' active' : ''}" data-hw="${w.hwnd}">
-        <div class="row pv-head"><span class="ellip grow">${esc(w.title)}</span><button class="pv-x" data-close="${w.hwnd}">${ico('x', 11)}</button></div>
+        <div class="pv-head ellip">${esc(w.title)}</div>
         <div class="pv-img" data-thumb="${w.hwnd}">${data.icon ? `<img class="pv-ic" src="${data.icon}" alt="">` : ''}</div></div>`).join('')}</div>`;
   } else if (kind === 'menu') {
     const n = data.hwnds.length;
@@ -48,7 +49,13 @@ function render() {
   }
   force();
 }
-api.on('pop', (p) => { kind = p.kind; data = p.data; clearTimeout(leaveT); render(); });
+api.on('pop', (p) => {
+  const swap = kind === 'previews' && p.kind === 'previews';
+  if (swap) api.popThumbs([]); // the old previews must not show at the new place
+  kind = p.kind; data = p.data; clearTimeout(leaveT);
+  render();
+  pop.firstElementChild?.classList.toggle('swap', swap);
+});
 // Peek preview: resting on a thumbnail for a moment shows the window on the desktop
 let peekT = 0, peeking = 0;
 pop.addEventListener('mouseover', (e) => {
@@ -63,13 +70,6 @@ api.on('pop:clear', () => { api.popThumbs([]); clearTimeout(trimT); trimT = setT
 api.on('tray', (t) => { if (kind === 'tray') { data = t; render(); } }); // the tray updates while it's open
 
 pop.addEventListener('click', (e) => {
-  const x = e.target.closest('[data-close]');
-  if (x) {
-    api.helper('winclose', { hwnds: [+x.dataset.close] });
-    data.wins = data.wins.filter((w) => w.hwnd !== +x.dataset.close);
-    data.wins.length ? render() : api.popHide();
-    return;
-  }
   const f = e.target.closest('[data-file]');
   if (f) { api.open(data.recent[+f.dataset.file].path); api.popHide(); return; }
   const r = e.target.closest('[data-run]');

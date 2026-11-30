@@ -42,7 +42,7 @@ function fit() {
   shell.style.width = w + 'px';
   shell.style.height = h + 'px';
   clearTimeout(settleT);
-  settleT = setTimeout(settle, 480); // settle anyway if the animation doesn't start (same size)
+  settleT = setTimeout(settle, 600); // settle anyway if the animation doesn't start (same size)
   kickGlass();
 }
 function settle() {
@@ -73,7 +73,7 @@ function placeGlass() {
   bg.style.setProperty('--gx', (x0 - glass.left - r.left + GLASS_PAD) + 'px');
   bg.style.setProperty('--gy', (y0 - glass.top - r.top + GLASS_PAD) + 'px');
 }
-function kickGlass(ms = 650) {
+function kickGlass(ms = 750) {
   glassUntil = performance.now() + ms;
   if (glassRaf) return;
   const loop = () => { placeGlass(); glassRaf = performance.now() < glassUntil ? requestAnimationFrame(loop) : 0; };
@@ -141,7 +141,7 @@ $('#searchBtn').innerHTML = ico('search', 17);
 $('#panelBtn').innerHTML = ico('widgets', 18);
 $('#quickBtn').innerHTML = ico('wifi', 15) + ico('vol', 15);
 $('#notifBtn').innerHTML = ico('bell', 16);
-$('#trayBtn').innerHTML = ico('up', 15);
+for (const b of $$('.chev')) b.innerHTML = ico('up', 15);
 $('#panelDesktop').innerHTML = ico('monitor', 15);
 $('#startBtn').onclick = () => openPanel('start');
 $('#startBtn').oncontextmenu = (e) => { e.preventDefault(); api.helper('keys', { vks: [0x5b] }); }; // Windows Start
@@ -153,12 +153,30 @@ $('#notifBtn').oncontextmenu = (e) => { e.preventDefault(); api.helper('keys', {
 $('#dockClock').onclick = () => openPanel('calendar');
 $('#desktopBtn').onclick = () => api.helper('keys', { vks: [0x5b, 0x44] });
 $('#panelDesktop').onclick = () => { closePanel(); api.helper('keys', { vks: [0x5b, 0x44] }); };
-$('#trayBtn').onclick = () => api.popShow('tray', S.tray, anchorOf($('#trayBtn')), false);
+// tray apps behind an arrow, like Windows: it turns while the tray is open
+for (const b of $$('.chev')) b.onclick = () => {
+  if (b.classList.contains('open')) { api.popHide(); return; }
+  $$('.chev').forEach((x) => x.classList.toggle('open', x === b));
+  api.popShow('tray', S.tray, anchorOf(b), false);
+};
+api.on('pop:closed', () => $$('.chev').forEach((x) => x.classList.remove('open')));
 for (const b of $$('.bar > button')) b.addEventListener('mouseenter', () => { if (b.id !== 'trayBtn') api.popHide(); });
 // mouse wheel over quick settings: volume
 // mouse wheel: over an app it cycles its windows, over the rest of the dock it changes the volume
 let wheelAt = 0;
+// app rows that don't fit scroll sideways; the edges fade where there's more
+function markOverflow() {
+  for (const box of [$('#apps'), $('#panelApps')]) {
+    const ovf = box.scrollWidth > box.clientWidth + 2;
+    box.classList.toggle('ovf', ovf);
+    box.classList.toggle('at-start', ovf && box.scrollLeft < 4);
+    box.classList.toggle('at-end', ovf && box.scrollLeft + box.clientWidth > box.scrollWidth - 4);
+  }
+}
+for (const box of [$('#apps'), $('#panelApps')]) { box.addEventListener('scroll', markOverflow, { passive: true }); new ResizeObserver(markOverflow).observe(box); }
 for (const zone of [$('.bar'), $('.pdock')]) zone.addEventListener('wheel', (e) => {
+  const row = e.target.closest('#apps, #panelApps');
+  if (row && row.scrollWidth > row.clientWidth + 2) { row.scrollLeft += (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * 1.2; return; }
   const a = e.target.closest('.app:not(.stack)');
   if (a) {
     const wins = a._item.wins;
@@ -241,6 +259,7 @@ async function updateDock() {
     a._item = it;
     a.classList.toggle('run', it.wins.length > 0);
     if (typeof decorateApp === 'function') decorateApp(a, it);
+    requestAnimationFrame(markOverflow);
     a.classList.toggle('multi', it.wins.length > 1);
     a.classList.toggle('active', it.wins.some((w) => w.active));
   }));
@@ -250,16 +269,19 @@ async function updateDock() {
 api.on('windows', (list) => { S.windows = list || []; updateDock(); });
 
 // app name or previews of its windows, on hover
-let hoverT = 0, hoverFor = null;
+let hoverT = 0, hoverFor = null, lastPreview = 0;
 function hoverApp(a) {
   clearTimeout(hoverT);
+  if (hoverFor && lastPreview) lastPreview = Date.now(); // leaving an app whose previews were showing
   hoverFor = a;
-  if (a && !S.dragging) hoverT = setTimeout(() => showHover(a), a._item.wins.length ? 120 : 250);
+  if (a && !a._item.wins.length && lastPreview) api.popHide(); // no windows: no previews (and no label)
+  if (a && !S.dragging && a._item.wins.length) hoverT = setTimeout(() => showHover(a), Date.now() - lastPreview < 600 ? 0 : 140);
 }
 function showHover(a) {
   if (!a.isConnected) return;
   const it = a._item;
-  if (!it.wins.length) { api.popShow('tip', { text: it.name }, anchorOf(a), true); return; }
+  lastPreview = Date.now();
+  if (!it.wins.length) return; // no labels on the dock: only previews of open windows
   api.popShow('previews', {
     icon: iconCache.get(it.path) || '',
     wins: it.wins.slice(0, 6).map((w) => ({ hwnd: w.hwnd, title: w.title, active: w.active })),
@@ -384,19 +406,8 @@ async function showAppMenu(a) {
 // tray apps: in the dock behind the ^ button, in the Notch panel directly in the strip
 api.on('tray', (list) => { S.tray = list || []; renderTray(); });
 function renderTray() {
-  $('#trayBtn').hidden = !S.tray.length;
-  $('#panelTray').innerHTML = S.tray.map((t) => `<button class="ti" data-id="${esc(t.id)}" title="${esc(t.tip)}"><img src="${t.icon}" alt=""></button>`).join('');
+  for (const b of $$('.chev')) b.hidden = !S.tray.length;
 }
-const trayAct = (e, button) => {
-  const b = e.target.closest('.ti');
-  if (!b) return;
-  e.preventDefault();
-  if (button === 'right') api.hold('tray', true); // the app's menu takes focus: the panel stays open
-  api.helper('trayclick', { id: b.dataset.id, button });
-};
-$('#panelTray').addEventListener('click', (e) => trayAct(e, 'left'));
-$('#panelTray').addEventListener('dblclick', (e) => trayAct(e, 'double'));
-$('#panelTray').addEventListener('contextmenu', (e) => trayAct(e, 'right'));
 
 // ================================================================ Notch
 function renderNotch() {
@@ -415,7 +426,7 @@ const TABS_L = [['start', 'win', 'Start'], ['home', 'home', 'Home'], ['music', '
 const TABS_R = [['clipboard', 'clip', 'Clipboard and emoji (Win+V)'], ['notifs', 'bell', 'Notifications'], ['shelf', 'inbox', 'Shelf'], ['power', 'power', 'Power'], ['settings', 'settings', 'Settings']];
 for (const [list, box] of [[TABS_L, '#tabsLeft'], [TABS_R, '#tabsRight']]) {
   for (const [id, icon, title] of list) {
-    const b = el(`<button data-tab="${id}" title="${title}">${ico(icon, 15)}</button>`);
+    const b = el(`<button data-tab="${id}">${ico(icon, 15)}</button>`);
     b.onclick = () => (S.tab === id ? closePanel() : selectTab(id)); // the open tab's button closes the panel
     $(box).appendChild(b);
   }
@@ -494,6 +505,7 @@ function buildTabs() {
     <div class="ctl-side">
       <div class="slider-wrap"><input type="range" min="0" max="100" data-vol>${ico('vol', 11)}<span class="pct"></span></div>
       <div class="slider-wrap" data-brightwrap><input type="range" min="0" max="100" data-bright>${ico('sun', 11)}<span class="pct"></span></div>
+      <div class="mix-mini" data-mixmini></div>
       <div class="tiles">
         ${tile('data-wifilist', 'wifi', 'Networks', 'Nearby Wi-Fi')}
         ${tile('data-audio', 'vol', 'Audio', 'Output and apps')}
@@ -576,7 +588,7 @@ function wireTabs() {
     const out = t.closest('[data-out]');
     if (out) { api.helper('setoutput', { id: out.dataset.out }).then(renderAudio); return; }
     const sm = t.closest('[data-smute]');
-    if (sm) { api.helper('sessionmute', { pid: +sm.dataset.smute, m: !sm.classList.contains('on') }).then(renderAudio); return; }
+    if (sm) { api.helper('sessionmute', { pid: +sm.dataset.smute, m: sm.matches('.on, [data-on]') }).then(() => (sm.closest('[data-mixmini]') ? renderMixMini() : renderAudio())); return; }
     const net = t.closest('[data-ssid]');
     if (net) { connectWifi(net); return; }
     if (t.closest('[data-nclear]')) { dismissNotifs(S.notifs.map((n) => n.id)); return; }
@@ -650,6 +662,7 @@ function refreshTab() {
   const t = S.tab;
   if (t === 'home' || t === 'monitor') pollStats();
   if (t === 'home' || t === 'controls') pollControls();
+  if (t === 'controls') renderMixMini();
   if (t === 'home' || t === 'weather') loadWeather();
   if (t === 'calendar') renderCalendar();
   if (t === 'start') renderStart();
@@ -1545,12 +1558,45 @@ async function renderAudio() {
       <div class="slider-wrap grow"><input type="range" class="thin" min="0" max="100" value="${x.vol}" data-svol="${x.pid}"><span class="pct thin-pct"></span></div>
       <button class="ibtn dim ${x.mute ? '' : 'on'}" data-smute="${x.pid}">${ico(x.mute ? 'mute' : 'vol', 13)}</button></div>`).join('')
     || '<div class="empty">No app is playing audio</div>';
-  $$('[data-svol]', mix).forEach((r) => {
-    paintRange(r);
-    let t = 0;
-    r.oninput = () => { paintRange(r); clearTimeout(t); t = setTimeout(() => api.helper('sessionvol', { pid: +r.dataset.svol, v: +r.value }), 50); };
-  });
+  $$('[data-svol]', mix).forEach(paintRange);
 }
+// volume of each app playing sound, right under the main volume in Controls
+let mixSig = '';
+async function renderMixMini() {
+  const box = $('[data-mixmini]');
+  const sess = (await api.helper('sessions').catch(() => []) || []).filter((x) => !/nimbus/i.test(x.exe || '')).sort((a, b) => a.name.localeCompare(b.name));
+  const sig = sess.map((x) => x.pid).join(',');
+  if (sig !== mixSig) {
+    mixSig = sig;
+    const icons = await Promise.all(sess.map((x) => (x.exe ? api.fileIcon(x.exe).catch(() => '') : '')));
+    box.innerHTML = sess.map((x, i) => `<div class="mixm">
+      <button class="mixm-ic${x.mute ? ' muted' : ''}" data-smute="${x.pid}" ${x.mute ? '' : 'data-on'}>${icons[i] ? `<img src="${icons[i]}" alt="">` : ico('music', 12)}</button>
+      <div class="slider-wrap grow"><input type="range" class="thin" min="0" max="100" value="${x.vol}" data-svol="${x.pid}"><span class="pct thin-pct"></span></div></div>`).join('');
+    box.hidden = !sess.length;
+  }
+  for (const x of sess) {
+    const r = $(`[data-svol="${x.pid}"]`, box), b = $(`[data-smute="${x.pid}"]`, box);
+    if (r && document.activeElement !== r && Date.now() - (r._at || 0) > 1500) r.value = x.vol;
+    if (r) paintRange(r);
+    if (b) { b.classList.toggle('muted', x.mute); b.toggleAttribute('data-on', !x.mute); }
+  }
+  fit();
+}
+// app sliders (Controls and the Audio page): changing one sets that app's volume
+document.addEventListener('input', (e) => {
+  const r = e.target.closest?.('[data-svol]');
+  if (!r) return;
+  paintRange(r); r._at = Date.now();
+  clearTimeout(r._t); r._t = setTimeout(() => api.helper('sessionvol', { pid: +r.dataset.svol, v: +r.value }), 40);
+});
+// mouse wheel over any volume or brightness slider moves it
+document.addEventListener('wheel', (e) => {
+  const r = e.target.closest?.('.slider-wrap')?.querySelector('input[type=range][data-vol], input[type=range][data-svol], input[type=range][data-bright]');
+  if (!r) return;
+  e.preventDefault(); e.stopPropagation();
+  r.value = Math.max(0, Math.min(100, +r.value + (e.deltaY < 0 ? 2 : -2)));
+  r.dispatchEvent(new Event('input', { bubbles: true }));
+}, { passive: false, capture: true });
 
 // ================================================================ clipboard and emoji
 const EMOJI = {
@@ -1631,7 +1677,7 @@ function renderDesks() {
   for (const box of [$('#desks'), $('#panelDesks')]) {
     box.hidden = !show;
     if (!show) { box.innerHTML = ''; continue; }
-    box.innerHTML = d.names.map((n, i) => `<button class="desk${i === d.cur ? ' on' : ''}" data-desk="${i}" title="${esc(n)}"></button>`).join('') + `<button class="desk add" data-desknew title="New desktop (Ctrl+Win+D)">${ico('plus', 9)}</button>`;
+    box.innerHTML = d.names.map((n, i) => `<button class="desk${i === d.cur ? ' on' : ''}" data-desk="${i}"></button>`).join('') + `<button class="desk add" data-desknew>${ico('plus', 9)}</button>`;
   }
 }
 for (const box of [$('#desks'), $('#panelDesks')]) box.addEventListener('click', (e) => {
@@ -1780,6 +1826,7 @@ const eventsOn = (day) => S.events.filter((e) => sameDay(e.start, day) || (e.all
     if (S.mode === 'panel' && (S.tab === 'home' || S.tab === 'monitor')) pollStats();
   }, 1500);
   setInterval(() => { if (S.mode === 'panel' && (S.tab === 'home' || S.tab === 'controls')) pollControls(); }, 4000);
+  setInterval(() => { if (S.mode === 'panel' && S.tab === 'controls') renderMixMini(); }, 2000);
   // toasts and reminders only from the main dock (so they don't repeat on multiple screens)
   setInterval(pollNotifs, 2000);
   pollNotifs();

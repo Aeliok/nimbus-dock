@@ -158,10 +158,9 @@ async function renderStacks() {
     box.hidden = !list.length;
     for (const p of list) {
       const ic = stackIcons.get(p);
-      const s = el(`<div class="app stack" title="${esc(p.split('\\').pop())}">${ic ? `<img src="${ic}" alt="">` : `<div class="ph">${ico('folder', 18)}</div>`}</div>`);
+      const s = el(`<div class="app stack">${ic ? `<img src="${ic}" alt="">` : `<div class="ph">${ico('folder', 18)}</div>`}</div>`);
       s.onclick = () => openStack(s, p);
       s.oncontextmenu = (e) => { e.preventDefault(); openStack(s, p); };
-      s.onmouseenter = () => { if (!S.dragging) api.popShow('tip', { text: p.split('\\').pop() }, anchorOf(s), true); };
       box.appendChild(s);
     }
   }

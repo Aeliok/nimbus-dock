@@ -6,7 +6,7 @@ const { app, BrowserWindow, ipcMain, screen, shell, dialog, desktopCapturer, nat
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { spawn, exec } = require('child_process');
+const { spawn, exec, execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -56,7 +56,31 @@ function loadConfig() {
   pick('material', ['solid', 'smoked', 'album']); pick('visibility', ['smart', 'always', 'hover']); pick('corners', ['rounded', 'square']);
   if (!(cfg.scale >= 0.75 && cfg.scale <= 2)) cfg.scale = 1;
   if (!cfg.pinned) cfg.pinned = defaultPinned();
-  if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!cfg.autostart });
+  setAutostart(!!cfg.autostart);
+}
+// Start with Windows as early as possible: a task at sign-in starts right away and at normal priority,
+// while "Run" entries wait for Explorer's start-up delay. Falls back to the Run entry if the task can't be made.
+function setAutostart(on) {
+  if (!app.isPackaged) return;
+  const done = (ok) => app.setLoginItemSettings({ openAtLogin: on && !ok });
+  if (!on) { execFile('schtasks', ['/Delete', '/TN', 'Nimbus', '/F'], () => done(false)); return; }
+  const x = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const user = x(`${process.env.USERDOMAIN || ''}\\${process.env.USERNAME || ''}`.replace(/^\\/, ''));
+  const xml = `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Starts Nimbus when you sign in</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>${user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority><AllowStartOnDemand>true</AllowStartOnDemand></Settings>
+  <Actions Context="Author"><Exec><Command>${x(process.execPath)}</Command><Arguments>--autostart</Arguments></Exec></Actions>
+</Task>`;
+  const file = path.join(app.getPath('temp'), 'nimbus-task.xml');
+  fs.writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, 'utf16le')]));
+  execFile('schtasks', ['/Create', '/TN', 'Nimbus', '/XML', file, '/F'], { windowsHide: true }, (err, _o, se) => {
+    fs.unlink(file, () => {});
+    if (err) log('start-up task not created, using the Run entry: ' + (se || err.message).trim());
+    done(!err);
+  });
 }
 function saveConfig() {
   fs.mkdirSync(path.dirname(CFG_PATH), { recursive: true });
@@ -192,6 +216,7 @@ function makeDock(ds, isPrimary) {
     if (d.primary) setupShell();
   });
   d.win.on('minimize', () => setTimeout(() => { d.win.restore(); d.win.showInactive(); }, 50)); // Win+D
+  d.win.on('session-end', () => { if (helper) helper.stdin.write(JSON.stringify({ id: 0, cmd: 'sessionend', args: {} }) + '\n'); }); // shutting down: keep the taskbar auto-hidden for the next sign-in
   d.win.on('blur', () => { if (panelDock === d && !trayHold && !holds.shelf && !holds.drag && Date.now() - openedAt > 800) closePanel('focus lost'); });
   return d;
 }
@@ -377,6 +402,7 @@ function closePop() {
   clearTimeout(popHideT); popHideT = null;
   if (!popAnchor) return;
   popAnchor = null;
+  popDock?.win.webContents.send('pop:closed');
   peek(0, false);
   if (dwm) setThumbs([]);
   if (W.pop?.isVisible()) W.pop.webContents.send('pop:clear');
@@ -465,7 +491,7 @@ ipcMain.handle('cfg:set', async (_e, patch) => {
   Object.assign(cfg, patch);
   saveConfig();
   broadcast('cfg', cfg);
-  if ('autostart' in patch && app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!cfg.autostart });
+  if ('autostart' in patch) setAutostart(!!cfg.autostart);
   if ('nimbusBanners' in patch) safe(call('banners', { off: !!cfg.nimbusBanners }));
   if ('winKeys' in patch) safe(call('hotkeys', { on: !!cfg.winKeys }));
   if ('island' in patch || 'osd' in patch) safe(call('osd', { on: cfg.island !== false && cfg.osd !== false }));
