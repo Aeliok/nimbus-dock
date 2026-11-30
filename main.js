@@ -53,7 +53,7 @@ function loadConfig() {
   };
   const pick = (k, list) => { if (!list.includes(cfg[k])) cfg[k] = list[0]; };
   pick('layout', ['floating', 'notch']); pick('theme', ['nimbus', 'glass', 'glasslight']);
-  pick('material', ['solid', 'smoked', 'album']); pick('visibility', ['smart', 'always', 'hover']); pick('corners', ['rounded', 'square']);
+  pick('material', ['solid', 'smoked', 'album']); pick('visibility', ['smart', 'always', 'hover']); pick('corners', ['rounded', 'square']); pick('iconTheme', ['original', 'themed']);
   if (!(cfg.scale >= 0.75 && cfg.scale <= 2)) cfg.scale = 1;
   if (!cfg.pinned) cfg.pinned = defaultPinned();
   setAutostart(!!cfg.autostart);

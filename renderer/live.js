@@ -148,16 +148,78 @@ function decorateApp(a, it) {
   }
 }
 
+// ================================================================ themed icons (like Pixel's): every app icon redrawn in two tones of the accent color
+// The icon's light parts become the background, its dark/colored parts the glyph, on a round (or square) plate.
+const themed = new Map();
+function accentHsl() {
+  const c = document.createElement('canvas').getContext('2d');
+  c.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#0a84ff';
+  const m = c.fillStyle.match(/^#(..)(..)(..)$/), [r, g, b] = m ? m.slice(1).map((x) => parseInt(x, 16)) : [10, 132, 255];
+  return rgb2hsl(r, g, b);
+}
+function iconThemeKey() {
+  if (S.cfg?.iconTheme !== 'themed') return '';
+  return `|t${Math.round(accentHsl()[0])}${S.cfg.theme === 'glasslight' ? 'l' : 'd'}${S.cfg.corners === 'square' ? 's' : 'r'}`;
+}
+const shownIcon = (src) => (src && S.cfg?.iconTheme === 'themed' && themed.get(src + iconThemeKey())) || src;
+async function themeIcons(srcs) {
+  const key = iconThemeKey();
+  await Promise.all([...new Set(srcs.filter(Boolean))].filter((s) => !themed.has(s + key)).map((s) => themeOne(s, key).then((u) => themed.set(s + key, u)).catch(() => themed.set(s + key, s))));
+}
+function themeOne(src, key) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const N = 96, G = 58, o = (N - G) / 2;
+      const [h] = accentHsl(), light = key.includes('l');
+      const plate = light ? `hsl(${h}, 62%, 88%)` : `hsl(${h}, 32%, 21%)`;
+      const ink = light ? [h, 55, 28] : [h, 85, 82];
+      // the icon's pixels: light parts → holes, the rest → glyph (soft threshold around the icon's own average)
+      const s = document.createElement('canvas'); s.width = s.height = G;
+      const sx = s.getContext('2d', { willReadFrequently: true }); sx.drawImage(img, 0, 0, G, G);
+      const px = sx.getImageData(0, 0, G, G), d = px.data;
+      let sum = 0, n = 0;
+      const lum = (i) => (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) { sum += lum(i); n++; }
+      const mean = n ? sum / n : 0.5;
+      const [ir, ig, ib] = hsl2rgb(...ink);
+      for (let i = 0; i < d.length; i += 4) {
+        const t = Math.min(1, Math.max(0, (mean + 0.1 - lum(i)) / 0.2)); // 1 = glyph, 0 = hole
+        d[i] = ir; d[i + 1] = ig; d[i + 2] = ib; d[i + 3] = Math.round(d[i + 3] * t);
+      }
+      sx.putImageData(px, 0, 0);
+      const c = document.createElement('canvas'); c.width = c.height = N;
+      const x = c.getContext('2d');
+      x.fillStyle = plate; x.beginPath();
+      if (key.includes('s')) x.roundRect(2, 2, N - 4, N - 4, 10); else x.arc(N / 2, N / 2, N / 2 - 2, 0, Math.PI * 2);
+      x.fill();
+      x.drawImage(s, o, o);
+      resolve(c.toDataURL('image/png'));
+    };
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+function hsl2rgb(h, s, l) {
+  s /= 100; l /= 100;
+  const k = (n) => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  return [0, 8, 4].map((n) => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)))));
+}
+// the accent can change (wallpaper): redraw the icons
+let themeKeySeen = '';
+setInterval(() => { const k = iconThemeKey(); if (k !== themeKeySeen) { themeKeySeen = k; updateDock(); renderStacks(); } }, 3000);
+
 // ================================================================ Stacks: folders in the dock
 const stackIcons = new Map();
 async function renderStacks() {
   const list = S.cfg.stacks || [];
   for (const p of list) if (!stackIcons.has(p)) stackIcons.set(p, await api.fileIcon(p).catch(() => ''));
+  if (S.cfg.iconTheme === 'themed') await themeIcons([...stackIcons.values()]);
   for (const box of [$('#stacks'), $('#panelStacks')]) {
     box.innerHTML = '';
     box.hidden = !list.length;
     for (const p of list) {
-      const ic = stackIcons.get(p);
+      const ic = shownIcon(stackIcons.get(p));
       const s = el(`<div class="app stack">${ic ? `<img src="${ic}" alt="">` : `<div class="ph">${ico('folder', 18)}</div>`}</div>`);
       s.onclick = () => openStack(s, p);
       s.oncontextmenu = (e) => { e.preventDefault(); openStack(s, p); };
