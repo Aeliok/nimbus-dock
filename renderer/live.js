@@ -1,5 +1,5 @@
 // Live features of the dock: the Dynamic Island, icons that ask for attention, unread badges,
-// progress bars, Stacks (folders in the dock), the audio visualizer and Quick Look in the Shelf.
+// progress bars, Stacks (folders in the dock) and the audio visualizer.
 // Loaded after app.js: it uses its state (S) and helpers.
 'use strict';
 
@@ -47,7 +47,6 @@ function liveActivity() {
 }
 setInterval(() => {
   if (!islOn()) return;
-  if (S.mode !== 'panel') peekOpen = false;
   if (S.mode === 'panel') { if (island.classList.contains('show')) { island.classList.remove('show'); document.body.classList.remove('isl-up'); } return; }
   if (!islCur || islCur.live) islandHide(); // keeps the timer up to date, or puts it away
   else island.style.bottom = islandBottom() + 'px';
@@ -259,7 +258,9 @@ let themeKeySeen = '';
 setInterval(() => { const k = iconThemeKey(); if (k !== themeKeySeen) { themeKeySeen = k; updateDock(); renderStacks(); } }, 3000);
 
 // ================================================================ Stacks: folders in the dock
-const stackIcons = new Map();
+// One click shows a folder's latest files (pictures and videos as real thumbnails); files drag out of it into any app,
+// and files dropped on a Stack are copied into its folder.
+const stackIcons = new Map(), fileIcons = new Map();
 async function renderStacks() {
   const list = S.cfg.stacks || [];
   for (const p of list) if (!stackIcons.has(p)) stackIcons.set(p, await api.fileIcon(p).catch(() => ''));
@@ -270,17 +271,34 @@ async function renderStacks() {
     for (const p of list) {
       const ic = shownIcon(stackIcons.get(p));
       const s = el(`<div class="app stack">${ic ? `<img src="${ic}" alt="">` : `<div class="ph">${ico('folder', 18)}</div>`}</div>`);
+      s.title = p;
       s.onclick = () => openStack(s, p);
       s.oncontextmenu = (e) => { e.preventDefault(); openStack(s, p); };
+      s.ondragover = (e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); e.stopPropagation(); s.classList.add('drop-in'); };
+      s.ondragleave = () => s.classList.remove('drop-in');
+      s.ondrop = async (e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault(); e.stopPropagation(); s.classList.remove('drop-in');
+        const files = [...e.dataTransfer.files].map((f) => api.filePath(f)).filter(Boolean);
+        if (files.length && await api.stackDrop(p, files)) openStack(s, p); // show where they landed
+      };
       box.appendChild(s);
     }
   }
   fit();
 }
+const THUMB = /\.(png|jpe?g|gif|webp|bmp|heic|avif|mp4|mov|mkv|webm|avi|pdf)$/i;
+// a file's picture: a thumbnail for pictures, videos and PDFs, its icon otherwise; kept until the file changes
+async function fileImage(f) {
+  const k = f.path + '|' + f.mtime;
+  if (!fileIcons.has(k)) fileIcons.set(k, (THUMB.test(f.path) && await api.fileThumb(f.path).catch(() => '')) || await api.fileIcon(f.path).catch(() => '') || '');
+  return fileIcons.get(k);
+}
 async function openStack(s, p) {
-  const items = await api.stackList(p);
-  const icons = await Promise.all(items.map((f) => api.fileIcon(f.path).catch(() => '')));
-  api.popShow('stack', { name: p.split('\\').pop(), path: p, items: items.map((f, i) => ({ name: f.name, path: f.path, icon: icons[i] || '' })) }, anchorOf(s), false);
+  const { items, total } = await api.stackList(p);
+  const pics = await Promise.all(items.map(fileImage));
+  if (fileIcons.size > 400) fileIcons.clear();
+  api.popShow('stack', { name: p.split('\\').pop(), path: p, total, items: items.map((f, i) => ({ name: f.name, path: f.path, icon: pics[i], thumb: THUMB.test(f.path) })) }, anchorOf(s), false);
 }
 let stacksSig = '';
 api.on('cfg', (c) => { const sig = (c.stacks || []).join('|'); if (sig !== stacksSig) { stacksSig = sig; renderStacks(); } }); // removed from the Stack popup
@@ -320,26 +338,6 @@ api.on('peak', (p) => {
     b.style.transform = `scaleY(${(0.18 + lv[i] * 0.82).toFixed(3)})`;
   });
 });
-
-// ================================================================ Quick Look in the Shelf (Space)
-let peekPath = '', peekOpen = false;
-async function quickLook(p, node) {
-  if (peekOpen && peekPath === p) { closeLook(); return; }
-  const info = await api.filePeek(p);
-  if (!info) return;
-  peekOpen = true; peekPath = p;
-  api.popShow('peek', { ...info, name: p.split('\\').pop(), path: p, icon: await api.fileIcon(p).catch(() => '') }, anchorOf(node), false);
-}
-function closeLook() { if (!peekOpen) return; peekOpen = false; peekPath = ''; api.popHide(); }
-document.addEventListener('keydown', (e) => {
-  if (S.mode !== 'panel' || S.tab !== 'shelf') return;
-  if (e.key === 'Escape' && peekOpen) { e.stopImmediatePropagation(); closeLook(); return; }
-  if (e.key !== ' ' || e.target.tagName === 'INPUT') return;
-  const it = $('.shelf .sitem:hover') || $('.shelf .sitem.sel');
-  if (!it) return;
-  e.preventDefault();
-  quickLook(it.dataset.path, it);
-}, true);
 
 // first render once app.js has loaded the settings
 (function start() { if (S.cfg && S.primary != null) { stacksSig = (S.cfg.stacks || []).join('|'); renderStacks(); } else setTimeout(start, 100); })();

@@ -33,7 +33,16 @@ const zoom = () => cfg.scale * BASE_ZOOM;
 const display = () => screen.getPrimaryDisplay();
 const run = (cmd) => exec(cmd, { windowsHide: true });
 
-function log(line) { try { fs.appendFileSync(LOG_PATH, `[${new Date().toISOString()}] ${line}\n`); } catch { /* disk unavailable */ } }
+// the log is written in the background, a few lines at a time (a slow disk never holds up the dock), and starts over
+// once it passes 1 MB (the previous one is kept as nimbus.old.log)
+let logBuf = '', logT = null;
+try { if (fs.statSync(LOG_PATH).size > 1 << 20) fs.renameSync(LOG_PATH, LOG_PATH.replace(/\.log$/, '.old.log')); } catch { /* no log yet */ }
+function log(line) {
+  logBuf += `[${new Date().toISOString()}] ${line}\n`;
+  if (!logT) logT = setTimeout(() => { logT = null; const b = logBuf; logBuf = ''; fs.appendFile(LOG_PATH, b, () => {}); }, 400);
+}
+function flushLog() { if (!logBuf) return; try { fs.appendFileSync(LOG_PATH, logBuf); } catch { /* disk unavailable */ } logBuf = ''; }
+process.on('exit', flushLog);
 
 // ---------------------------------------------------------------- configuration
 function defaultPinned() {
@@ -53,8 +62,9 @@ function loadConfig() {
   cfg = {
     layout: 'floating', theme: 'nimbus', material: 'solid', visibility: 'smart', corners: 'rounded', scale: 1,
     hideTaskbar: true, snapEdge: false, reserveSpace: false, island: true, osd: true, stacks: [], autostart: true, nimbusBanners: true, city: '', wallFolder: app.getPath('pictures'),
-    pinned: null, reminders: [], shelf: [], notifSeen: 0, dismissedNotifs: [], startUsage: {},
+    pinned: null, reminders: [], notifSeen: 0, dismissedNotifs: [], startUsage: {},
     multiMonitor: true, winKeys: true, accent: 'blue', icsUrls: [], clipPins: [],
+    safeMode: false, kbHook: true, explorerHook: true, clickRescue: true,
     ...saved,
   };
   const pick = (k, list) => { if (!list.includes(cfg[k])) cfg[k] = list[0]; };
@@ -98,7 +108,7 @@ let helper = null, helperSeq = 0;
 const waiting = new Map();
 const helperPath = () => (app.isPackaged ? path.join(process.resourcesPath, 'helper', 'NimbusHelper.exe') : path.join(__dirname, 'helper', 'NimbusHelper.exe'));
 // heartbeat for the helper's watchdog, plus a note in the log whenever the main process was stuck for a while
-let beatAt = Date.now();
+let beatAt = Date.now(), cursorQueued = false;
 // the repeating timers stop as soon as Nimbus starts closing: none of them touches a window that is being destroyed
 const loops = [];
 const every = (fn, ms) => loops.push(setInterval(() => { if (!app.isQuitting) fn(); }, ms));
@@ -169,6 +179,7 @@ function onHelperEvent(ev, data) {
     case 'fullscreen': S.fullscreen = data; updateDocks(); break;
     case 'covered': S.covered = data; updateDocks(); break;
     case 'mousedown': outsideClick(data); rescueClick(data); break;
+    case 'cursor': if (!cursorQueued) { cursorQueued = true; setImmediate(() => { cursorQueued = false; if (!app.isQuitting) pollCursor(); }); } break;
     case 'startkey': cursorDock()?.win.webContents.send('startkey'); break;
     case 'appkey': primary()?.win.webContents.send('appkey', data); break;
     case 'winkey': cursorDock()?.win.webContents.send('openPanel', { A: 'controls', N: 'notifs', V: 'clipboard', S: 'start' }[data]); break;
@@ -219,7 +230,7 @@ function cursorDock() {
   return docks.find((d) => d.displayId === id) || primary();
 }
 function dockBounds(d) {
-  const ds = displayOf(d), area = cfg.hideTaskbar ? ds.bounds : ds.workArea;
+  const ds = displayOf(d), area = uses('hideTaskbar') ? ds.bounds : ds.workArea;
   const h = Math.min(Math.round(MAX_H * zoom()), Math.round(area.height * 0.8));
   return { x: ds.bounds.x, y: area.y + area.height - h, width: ds.bounds.width, height: h };
 }
@@ -239,7 +250,7 @@ function makeDock(ds, isPrimary) {
   });
   d.win.on('minimize', () => setTimeout(() => { d.win.restore(); d.win.showInactive(); }, 50)); // Win+D
   d.win.on('session-end', () => toHelper({ id: 0, cmd: 'sessionend', args: {} })); // shutting down: keep the taskbar auto-hidden for the next sign-in
-  d.win.on('blur', () => { if (panelDock === d && !trayHold && !holds.shelf && !holds.drag && Date.now() - openedAt > 800) closePanel('focus lost'); });
+  d.win.on('blur', () => { if (panelDock === d && !trayHold && Date.now() - openedAt > 800) closePanel('focus lost'); });
   return d;
 }
 // one dock per screen: rebuilt when a monitor is plugged in or removed
@@ -317,9 +328,9 @@ function updateDock(d) {
   setHidden(d, !(open || d.hover || !auto || popDock === d || Date.now() < (d.revealUntil || 0)));
 }
 
-// the panel closes on Esc, when Nimbus loses focus (not on the Shelf), or when the mouse leaves it if it was only opened by hovering
+// the panel closes on Esc, when Nimbus loses focus, or when the mouse leaves it if it was only opened by hovering
 let entered = false, closeT = null, trayHold = false, inputHold = false, openedAt = 0;
-const holds = { sticky: false, shelf: false, drag: false };
+const holds = { sticky: false };
 function setPanel(d, open) {
   if (open && panelDock && panelDock !== d) panelDock.win.webContents.send('closePanel'); // one panel at a time
   if (!open && panelDock !== d) return;
@@ -329,13 +340,13 @@ function setPanel(d, open) {
   closePop();
   if (was && was !== d) { was.win.setFocusable(false); updateDock(was); }
   d.win.setFocusable(open);
-  log(`panel ${open ? 'opened' : 'closed'} (sticky ${holds.sticky}, shelf ${holds.shelf}, drag ${holds.drag})`);
-  if (open && !holds.drag) {
+  log(`panel ${open ? 'opened' : 'closed'} (sticky ${holds.sticky})`);
+  if (open) {
     openedAt = Date.now();
     d.win.focus();
     safe(call('focus', { hwnd: hwndOf(d.win) })); // even when opened with the Windows key while another app is in the foreground
   } else if (!open) {
-    inputHold = false; holds.sticky = holds.shelf = holds.drag = false;
+    inputHold = false; holds.sticky = false;
     safe(call('refocus'));
   }
   updateDock(d);
@@ -349,6 +360,7 @@ let watchOn = null;
 function setClickWatch(on) { if (on !== watchOn) { watchOn = on; safe(call('clickwatch', { on })); } }
 ipcMain.on('shell:down', (e) => { e.sender.nimbusDownAt = Date.now(); });
 function rescueClick(pt) {
+  if (!uses('clickRescue')) return;
   const p = screen.screenToDipPoint(pt), at = Date.now();
   let win = null;
   if (W.pop?.isVisible() && inside(p, W.pop.getBounds())) win = W.pop;
@@ -365,7 +377,7 @@ function rescueClick(pt) {
 }
 const overToast = (p) => W.toast && !W.toast.isDestroyed() && W.toast.isVisible() && inside(p, W.toast.getBounds());
 function outsideClick(pt) {
-  if (!panelDock || holds.shelf || holds.drag || trayHold) return;
+  if (!panelDock || trayHold) return;
   const p = screen.screenToDipPoint(pt);
   if (inside(p, toScreen(panelDock, panelDock.rect), 2) || (W.pop?.isVisible() && inside(p, W.pop.getBounds(), 2))) return;
   closePanel('click outside');
@@ -390,7 +402,7 @@ function pollCursor() {
     }
     if (panelDock === d) {
       if (over || overPop) { entered = true; trayHold = false; clearTimeout(closeT); closeT = null; }
-      else if (entered && !trayHold && !inputHold && !holds.sticky && !holds.shelf && !holds.drag && !closeT) closeT = setTimeout(() => { closeT = null; closePanel('mouse left'); }, 700);
+      else if (entered && !trayHold && !inputHold && !holds.sticky && !closeT) closeT = setTimeout(() => { closeT = null; closePanel('mouse left'); }, 700);
     }
   }
   // previews go away as soon as the cursor leaves their app icon (and isn't on its way into them)
@@ -404,7 +416,7 @@ async function setupWorkArea() {
   const d = primary();
   if (!d?.barRect) return;
   const ds = displayOf(d), sf = ds.scaleFactor, sb = d.win.getBounds(), bar = toScreen(d, d.barRect), bottom = sb.y + sb.height;
-  const reserve = cfg.reserveSpace && cfg.layout === 'floating' && cfg.visibility === 'always' && cfg.hideTaskbar;
+  const reserve = cfg.reserveSpace && cfg.layout === 'floating' && cfg.visibility === 'always' && uses('hideTaskbar');
   const band = { left: Math.round(ds.bounds.x * sf), right: Math.round((ds.bounds.x + ds.bounds.width) * sf), bottom: Math.round(bottom * sf), height: Math.round((bottom - bar.y) * sf) };
   await safe(call(reserve ? 'appbar' : 'appbarRemove', band));
   await safe(call('dockzone', { top: Math.round(bar.y * sf), left: band.left, right: band.right }));
@@ -415,12 +427,21 @@ async function setupShell() {
   if (!d || !helper) return;
   refreshGlass();
   await safe(call('init', { hwnd: hwndOf(d.win), exe: process.execPath, pid: process.pid }));
-  const rep = await safe(call('taskbar', { show: !cfg.hideTaskbar }));
-  if (rep) log(rep);
-  await safe(call('banners', { off: !!cfg.nimbusBanners }));
-  await safe(call('hotkeys', { on: !!cfg.winKeys }));
-  await safe(call('osd', { on: cfg.island !== false && cfg.osd !== false }));
+  await applyIntegration();
   await setupWorkArea();
+}
+// Everything Nimbus changes in Windows, each part switchable. Safe mode turns them all off at once: Windows' own taskbar,
+// Start, keys, volume pop-up and banners work as if Nimbus weren't there, and the dock is just a dock.
+const INTEGRATION = ['safeMode', 'hideTaskbar', 'kbHook', 'explorerHook', 'winKeys', 'osd', 'island', 'nimbusBanners', 'clickRescue'];
+const uses = (k) => !cfg.safeMode && cfg[k] !== false;
+async function applyIntegration() {
+  const rep = await safe(call('taskbar', { show: !uses('hideTaskbar') }));
+  if (rep) log(rep);
+  await safe(call('banners', { off: uses('nimbusBanners') }));
+  await safe(call('hotkeys', { on: uses('winKeys') }));
+  await safe(call('osd', { on: uses('island') && uses('osd') }));
+  await safe(call('safe', { kb: uses('kbHook'), explorer: uses('explorerHook') }));
+  log(`windows integration: ${cfg.safeMode ? 'safe mode' : INTEGRATION.filter((k) => k !== 'safeMode' && uses(k)).join(', ') || 'all off'}`);
 }
 
 // --- popups above the dock or above an element of the panel
@@ -504,7 +525,8 @@ function createWindows() {
   screen.on('display-metrics-changed', placeDocks);
   screen.on('display-added', buildDocks);
   screen.on('display-removed', buildDocks);
-  every(pollCursor, 30);
+  // the helper reports every cursor move (see 'cursor'); this slow pass only catches changes that come without one
+  every(pollCursor, 250);
   every(refreshGlass, 20000); // wallpaper slideshows, Spotlight, changes from other apps
 }
 function applyZoom() {
@@ -546,10 +568,7 @@ ipcMain.handle('cfg:set', async (_e, patch) => {
   saveConfig();
   broadcast('cfg', cfg);
   if ('autostart' in patch) setAutostart(!!cfg.autostart);
-  if ('nimbusBanners' in patch) safe(call('banners', { off: !!cfg.nimbusBanners }));
-  if ('winKeys' in patch) safe(call('hotkeys', { on: !!cfg.winKeys }));
-  if ('island' in patch || 'osd' in patch) safe(call('osd', { on: cfg.island !== false && cfg.osd !== false }));
-  if ('hideTaskbar' in patch) { const rep = await safe(call('taskbar', { show: !cfg.hideTaskbar })); if (rep) log(rep); placeDocks(); }
+  if (INTEGRATION.some((k) => k in patch)) { await applyIntegration(); placeDocks(); setupWorkArea(); }
   if ('scale' in patch) applyZoom();
   if ('multiMonitor' in patch) { buildDocks(); sendWindows(); }
   if ('visibility' in patch || 'layout' in patch || 'snapEdge' in patch || 'reserveSpace' in patch) { setupWorkArea(); updateDocks(); }
@@ -829,7 +848,8 @@ ipcMain.handle('wall:thumb', async (_e, p) => {
   try { return (await nativeImage.createThumbFromPath(p, { width: 360, height: 220 })).toDataURL(); } catch { /* format not supported by the shell */ }
   try { return nativeImage.createFromPath(p).resize({ width: 360 }).toDataURL(); } catch { return null; }
 });
-ipcMain.on('shelf:drag', async (e, p) => {
+// a file dragged out of a Stack (into Explorer, an editor, a chat)
+ipcMain.on('file:drag', async (e, p) => {
   const icon = (await app.getFileIcon(p, { size: 'normal' }).catch(() => null)) || nativeImage.createEmpty();
   e.sender.startDrag({ file: p, icon });
 });
@@ -846,28 +866,37 @@ ipcMain.handle('stack:list', async (_e, dir) => {
     const p = path.join(dir, n), st = await fs.promises.stat(p).catch(() => null);
     return st && { name: n, path: p, dir: st.isDirectory(), mtime: st.mtimeMs, size: st.size };
   }));
-  return items.filter(Boolean).sort((a, b) => b.mtime - a.mtime).slice(0, 24);
+  const all = items.filter(Boolean).sort((a, b) => b.mtime - a.mtime);
+  return { items: all.slice(0, 24), total: all.length };
+});
+// files dropped on a Stack are copied into its folder (a name already taken gets " (2)", like Explorer)
+ipcMain.handle('stack:drop', async (_e, dir, files) => {
+  let n = 0;
+  for (const src of files) {
+    try {
+      if (path.dirname(src).toLowerCase() === dir.toLowerCase()) continue;
+      const ext = path.extname(src), base = path.basename(src, ext);
+      let dest = path.join(dir, base + ext);
+      for (let i = 2; fs.existsSync(dest); i++) dest = path.join(dir, `${base} (${i})${ext}`);
+      await fs.promises.cp(src, dest, { recursive: true, errorOnExist: true, force: false });
+      n++;
+    } catch (e) { log(`stack: couldn't copy ${src}: ${e.message}`); }
+  }
+  return n > 0;
+});
+// a small thumbnail of a picture, video or PDF, from Windows' own thumbnail cache
+ipcMain.handle('file:thumb', async (_e, p) => {
+  try { return (await nativeImage.createThumbFromPath(p, { width: 96, height: 96 })).toDataURL(); } catch { return null; }
 });
 ipcMain.handle('folder:pick', async () => { const r = await dialog.showOpenDialog({ properties: ['openDirectory'] }); return r.canceled ? '' : r.filePaths[0]; });
 ipcMain.handle('path:isdir', (_e, p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
-// Quick Look in the Shelf: what kind of preview a file gets, and the start of text files
-const PEEK = { image: /\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i, video: /\.(mp4|webm|mov|mkv|m4v)$/i, audio: /\.(mp3|wav|ogg|flac|m4a|aac)$/i, text: /\.(txt|md|json|js|ts|css|html?|xml|csv|log|ini|cfg|yml|yaml|py|cs|cpp|c|h|java|bat|ps1|jsx|tsx|lua|srt)$/i };
-ipcMain.handle('file:peek', async (_e, p) => {
-  const st = await fs.promises.stat(p).catch(() => null);
-  if (!st) return null;
-  const kind = st.isDirectory() ? 'folder' : Object.keys(PEEK).find((k) => PEEK[k].test(p)) || 'other';
-  const out = { kind, size: st.size, mtime: st.mtimeMs, url: require('url').pathToFileURL(p).href };
-  if (kind === 'text') { const fh = await fs.promises.open(p, 'r'); const buf = Buffer.alloc(Math.min(st.size, 6000)); await fh.read(buf, 0, buf.length, 0); await fh.close(); out.text = buf.toString('utf8'); }
-  if (kind === 'folder') out.count = (await fs.promises.readdir(p).catch(() => [])).length;
-  return out;
-});
 ipcMain.handle('power', (_e, action, minutes) => {
   const cmds = { shutdown: 'shutdown /s /t 0', restart: 'shutdown /r /t 0', lock: 'rundll32.exe user32.dll,LockWorkStation', sleep: 'rundll32.exe powrprof.dll,SetSuspendState 0,1,0', logout: 'shutdown /l', schedule: `shutdown /s /t ${Math.round((minutes || 0) * 60)}`, cancel: 'shutdown /a' };
   if (cmds[action]) run(cmds[action]);
 });
 // reminders and timer: as a Nimbus popup, or as a Windows notification when Nimbus banners are off
 ipcMain.handle('notify', (_e, title, body) => {
-  if (cfg.nimbusBanners) toast({ id: Date.now(), app: 'Nimbus', title, body, img: '', time: Date.now() });
+  if (uses('nimbusBanners')) toast({ id: Date.now(), app: 'Nimbus', title, body, img: '', time: Date.now() });
   else new Notification({ title, body }).show();
 });
 ipcMain.handle('log:path', () => LOG_PATH);
@@ -917,8 +946,19 @@ ipcMain.handle('update:install', () => { if (app.isQuitting) return; app.isQuitt
 
 // ---------------------------------------------------------------- startup and shutdown
 app.on('second-instance', () => { for (const d of docks) { d.hover = true; updateDock(d); } });
+// Nimbus's processes run a little ahead of ordinary programs, so the dock keeps answering when a game takes every
+// core; they're idle almost all the time, so this costs the game nothing. New processes (a reloaded page) get it too.
+const raised = new Set();
+function raisePriority() {
+  for (const m of app.getAppMetrics()) {
+    if (raised.has(m.pid)) continue;
+    try { os.setPriority(m.pid, os.constants.priority.PRIORITY_ABOVE_NORMAL); raised.add(m.pid); } catch { /* gone already */ }
+  }
+}
 if (firstCopy) app.whenReady().then(() => {
   loadConfig();
+  raisePriority();
+  every(raisePriority, 15000);
   startHelper();
   createWindows();
   setupUpdates();

@@ -30,17 +30,23 @@ static class Program {
   [STAThread]
   static void Main() {
     Console.OutputEncoding = new UTF8Encoding(false);
+    // a little ahead of ordinary programs: the dock keeps answering when a game takes every core
+    try { System.Diagnostics.Process.GetCurrentProcess().PriorityClass = System.Diagnostics.ProcessPriorityClass.AboveNormal; } catch { }
     var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
     Shell.Start();
     Watch.Start();
     Media.Start();
-    var exec = new StaQueue();
+    // three lanes, each in order: what the user is waiting for right now (switching windows, keys) never queues behind
+    // a slow job (listing Start's apps, reading notifications, Bluetooth batteries)
+    var fast = new StaQueue(ThreadPriority.AboveNormal); var main = new StaQueue(ThreadPriority.Normal); var slow = new StaQueue(ThreadPriority.BelowNormal);
     string line;
     while ((line = input.ReadLine()) != null) {
       if (line.Trim().Length == 0) continue;
       if (line.Contains("\"cmd\":\"ping\"")) { Watchdog.Ping(); continue; } // answered here, never queued behind other commands
       var msg = Json.Parse(line) as Dictionary<string, object>;
-      if (msg != null) exec.Post(() => Commands.Run(msg));
+      if (msg == null) continue;
+      string cmd = msg.ContainsKey("cmd") ? msg["cmd"] as string : null;
+      (Commands.Fast.Contains(cmd) ? fast : Commands.Slow.Contains(cmd) ? slow : main).Post(() => Commands.Run(msg));
     }
     // Nimbus closed (even after a crash): everything goes back to how it was
     try { Banners.Restore(); } catch { }
@@ -53,9 +59,9 @@ static class Program {
 // Runs commands in order on an STA thread (required by the shell COM APIs)
 class StaQueue {
   readonly BlockingCollection<Action> q = new BlockingCollection<Action>();
-  public StaQueue() {
+  public StaQueue(ThreadPriority prio) {
     var t = new Thread(() => { foreach (var a in q.GetConsumingEnumerable()) { try { a(); } catch (Exception e) { Program.Log("error: " + e.Message); } } });
-    t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start();
+    t.IsBackground = true; t.Priority = prio; t.SetApartmentState(ApartmentState.STA); t.Start();
   }
   public void Post(Action a) { q.Add(a); }
 }
@@ -79,6 +85,9 @@ static class Commands {
     return l == null ? new long[0] : l.Select(x => Convert.ToInt64(x)).ToArray();
   }
 
+  // lanes (see Main): window and keyboard actions that don't touch shared COM objects, and jobs that can take seconds
+  public static readonly HashSet<string> Fast = new HashSet<string> { "clickwatch", "osd", "meter", "winsnap", "dockzone", "minrects", "keys", "winact", "winclose", "focus", "refocus", "hotkeys", "peek", "trayclick", "desktopnew", "safe" };
+  public static readonly HashSet<string> Slow = new HashSet<string> { "startapps", "findfiles", "assoc", "icon", "notifs", "btbattery", "emptybin", "wallget", "wallset", "stats" };
   static object Dispatch(string cmd, Dictionary<string, object> a) {
     switch (cmd) {
       case "init": Shell.Self = L(a, "hwnd"); Win.SelfExe = S(a, "exe"); Watchdog.Start((int)L(a, "pid"), S(a, "exe")); return true;
@@ -106,6 +115,7 @@ static class Commands {
       case "focus": Win.ForceForeground(new IntPtr(L(a, "hwnd"))); return true;
       case "refocus": Win.Refocus(); return true;
       case "hotkeys": Shell.HotKeysOn = B(a, "on"); return true;
+      case "safe": Shell.KbHookOn = B(a, "kb"); ExplorerHook.Enabled = B(a, "explorer"); return true; // applied by the shell thread within 2 s
       case "peek": Extra.Peek(L(a, "hwnd"), B(a, "on"), L(a, "keep")); return true;
       case "desktops": return Desktops.State();
       case "desktopgo": Desktops.Go((int)L(a, "index")); return true;
@@ -137,7 +147,7 @@ static class Commands {
       case "themeset": Theme.Dark = B(a, "dark"); return true;
       case "notifs": return Notifs.Read(60);
       case "banners": if (B(a, "off")) Banners.Off(); else Banners.Restore(); return true;
-      default: throw new Exception("comando sconosciuto: " + cmd);
+      default: throw new Exception("unknown command: " + cmd);
     }
   }
 }
@@ -407,6 +417,7 @@ static class ExplorerHook {
   static IntPtr target, mod, proc, tray;
   static readonly List<IntPtr> hooks = new List<IntPtr>();
   static bool claimed, failed;
+  public static volatile bool Enabled = true;
 
   public static void Init(IntPtr t) {
     target = t;
@@ -439,7 +450,9 @@ static class ExplorerHook {
 
   // every 2 s: keep the claim up to date and hook Explorer again after it restarted
   public static void Update() {
-    Claim(Taskbar.Hidden && DateTime.UtcNow >= Shell.AllowStartUntil);
+    Claim(Enabled && Taskbar.Hidden && DateTime.UtcNow >= Shell.AllowStartUntil);
+    // off (safe mode): no new hooks; the DLL already inside Explorer stays loaded but lets everything through
+    if (!Enabled) { if (hooks.Count > 0) { foreach (var h in hooks) UnhookWindowsHookEx(h); hooks.Clear(); tray = IntPtr.Zero; Program.Log("explorer hook: off"); } return; }
     if (proc == IntPtr.Zero || failed) return;
     IntPtr t = Taskbar.Primary();
     if (t == IntPtr.Zero || t == tray) return;
@@ -496,7 +509,7 @@ static class Shell {
   static volatile bool lowered;
   static uint shellMsg;
   public static volatile int StartPresses, AppKeySeq, AppKey;
-  public static volatile bool HotKeysOn = true;
+  public static volatile bool HotKeysOn = true, KbHookOn = true;
   public static readonly ConcurrentQueue<string> HotKeys = new ConcurrentQueue<string>();
   static readonly Dictionary<uint, string> hot = new Dictionary<uint, string> { { 0x41, "A" }, { 0x4E, "N" }, { 0x56, "V" }, { 0x53, "S" }, { 0x51, "S" } }; // Win+S and Win+Q: search
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
@@ -548,10 +561,13 @@ static class Shell {
   static IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l) {
     if (m == 0x113) {
       if (!lowered) KeepOnTop(); Tray.Cleanup(); ExplorerHook.Update();
-      // Windows quietly drops a keyboard hook that was slow to answer (often while a game is running): put it back every 20 s
+      timerTicks++;
       // apps that were still starting when Nimbus asked for their tray icons get asked once more
-      if (timerTicks == 5) N.PostMessage(new IntPtr(0xffff), N.RegisterWindowMessage("TaskbarCreated"), IntPtr.Zero, IntPtr.Zero);
-      if (++timerTicks % 10 == 0) { var old = kbHook; kbHook = SetWindowsHookEx(13, kbProc, Marshal.GetHINSTANCE(typeof(Shell).Module), 0); if (old != IntPtr.Zero) UnhookWindowsHookEx(old); }
+      if (timerTicks == 6) N.PostMessage(new IntPtr(0xffff), N.RegisterWindowMessage("TaskbarCreated"), IntPtr.Zero, IntPtr.Zero);
+      // Windows quietly drops a keyboard hook that was slow to answer (often while a game is running): put it back every
+      // 20 s; in safe mode it's removed
+      if (!KbHookOn && kbHook != IntPtr.Zero) { UnhookWindowsHookEx(kbHook); kbHook = IntPtr.Zero; Program.Log("keyboard hook off"); }
+      else if (KbHookOn && (kbHook == IntPtr.Zero || timerTicks % 10 == 0)) { var old = kbHook; kbHook = SetWindowsHookEx(13, kbProc, Marshal.GetHINSTANCE(typeof(Shell).Module), 0); if (old != IntPtr.Zero) UnhookWindowsHookEx(old); }
       return IntPtr.Zero;
     }
     if (shellMsg != 0 && m == shellMsg) {
@@ -584,6 +600,7 @@ static class Shell {
   // hook can't see): close it and open Nimbus instead. Not when Nimbus itself asked for Windows' Start.
   public static DateTime AllowStartUntil;
   static void StartFallback(IntPtr hwnd) {
+    if (!KbHookOn) return; // the Windows key belongs to Windows again (safe mode)
     if (DateTime.UtcNow < AllowStartUntil) return;
     uint pid; N.GetWindowThreadProcessId(hwnd, out pid);
     string exe = System.IO.Path.GetFileName(N.ExePath(pid)).ToLowerInvariant();
@@ -880,6 +897,7 @@ static class Live {
 // Nimbus pings every few seconds; a sleep/hibernate pause is not counted as a freeze.
 static class Watchdog {
   static DateTime last = DateTime.UtcNow; static int pid; static string exe; static bool started;
+  [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
   public static volatile bool Restarting;
   public static void Relaunch() {
     if (!Restarting) return;
@@ -892,15 +910,25 @@ static class Watchdog {
     started = true; pid = p; exe = e; last = DateTime.UtcNow;
     var t = new Thread(() => {
       var tick = DateTime.UtcNow;
+      long i0, k0, u0; GetSystemTimes(out i0, out k0, out u0);
       while (true) {
         Thread.Sleep(5000);
         var now = DateTime.UtcNow;
-        if ((now - tick).TotalSeconds > 15) last = now; // the PC was asleep
+        // a starved system (a game compiling shaders, everything at 100%) isn't Nimbus being stuck: the silence only
+        // counts while the processor has room to spare and this thread itself woke up on time
+        long i1, k1, u1; GetSystemTimes(out i1, out k1, out u1);
+        long busy = (k1 - k0) + (u1 - u0), idle = i1 - i0; i0 = i1; k0 = k1; u0 = u1;
+        bool saturated = busy > 0 && idle * 100 / busy < 8;
+        double late = (now - tick).TotalSeconds;
+        if (late > 30) last = now; // the PC was asleep
+        else if (late > 8 || saturated) last = last.AddSeconds(Math.Min(5, (now - last).TotalSeconds)); // overloaded: wait longer
         tick = now;
-        if ((now - last).TotalSeconds < 25) continue;
-        Program.Log("watchdog: Nimbus stopped responding, restarting it");
+        if ((now - last).TotalSeconds < 45) continue;
+        // killed first, logged after: the log shares the pipe to Nimbus, which may be full while Nimbus is stuck
         Restarting = true; // the helper's exit path starts Nimbus again once the old one is gone
-        try { System.Diagnostics.Process.GetProcessById(pid).Kill(); } catch (Exception ex) { Program.Log("watchdog: " + ex.Message); }
+        string err = null;
+        try { System.Diagnostics.Process.GetProcessById(pid).Kill(); } catch (Exception ex) { err = ex.Message; }
+        Program.Log("watchdog: Nimbus stopped responding, restarted it" + (err != null ? " (" + err + ")" : ""));
         return;
       }
     });
@@ -927,10 +955,25 @@ static class ClickWatch {
   }
 }
 
+// the cursor moved: Nimbus's main process checks where it is only then, instead of polling all the time
+static class CursorWatch {
+  public static void Start() { var t = new Thread(Loop); t.IsBackground = true; t.Priority = ThreadPriority.AboveNormal; t.Start(); }
+  static void Loop() {
+    int lx = int.MinValue, ly = 0;
+    while (true) {
+      Thread.Sleep(16);
+      POINT p; if (!N.GetCursorPos(out p) || (p.x == lx && p.y == ly)) continue;
+      lx = p.x; ly = p.y;
+      Program.Send(Watch.Ev("cursor", null));
+    }
+  }
+}
+
 static class Watch {
   public static int[] Zone;
   public static void Start() {
     ClickWatch.Start();
+    CursorWatch.Start();
     Live.StartMeter();
     var t = new Thread(Loop); t.IsBackground = true; t.Start();
   }

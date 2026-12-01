@@ -12,10 +12,10 @@ A custom dock that replaces the Windows taskbar.
   - Start, with search across apps, files, settings, math, unit/currency conversions and commands;
   - Home, Music with synced lyrics, Controls, System (CPU, GPU, RAM, disk, network);
   - Calendar with reminders and Google/Outlook calendars, Weather, Wallpapers;
-  - Clipboard and emoji, Notifications, Shelf, Power, Settings.
+  - Clipboard and emoji, Notifications, Power, Settings.
 - **Dynamic Island:** volume (replaces the Windows pop-up), timer, upcoming events, Bluetooth devices and new tracks.
-- **Dock icons:** bounce when an app asks for attention, unread badges, progress bars; Stacks (folders in the dock); window snapping from the app menu.
-- **Shelf:** Quick Look with Space; holding files over the dock opens it.
+- **Dock icons:** a pulsing line when an app asks for attention, unread badges, progress bars; window snapping from the app menu.
+- **Stacks:** folders in the dock (drop a folder on it, or Settings → Add folder). One click shows the latest files, with thumbnails for pictures and videos; drag files out into any app, or drop files on a Stack to copy them into its folder.
 - **App icons:** Original, Themed (accent colors, like Pixel), Glyph or Outline (like Niagara Launcher), adapting to dark and light themes.
 - **Audio:** volume of each app in Controls; mouse wheel on any slider.
 - **Reliability:** a watchdog restarts Nimbus if it stops responding; clicks Windows swallows are replayed.
