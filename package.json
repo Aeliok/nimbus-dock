@@ -1,7 +1,7 @@
 {
   "name": "nimbus-dock",
   "productName": "Nimbus",
-  "version": "0.7.5-beta.4",
+  "version": "0.7.5",
   "description": "Nimbus",
   "author": "aeliok",
   "main": "main.js",
