@@ -11,6 +11,9 @@ const { autoUpdater } = require('electron-updater');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 app.setAppUserModelId('com.aeliok.nimbus');
+// unexpected errors go to the log, never to an error window in the middle of the screen
+process.on('uncaughtException', (e) => log('error: ' + (e && e.stack || e)));
+process.on('unhandledRejection', (e) => log('error: ' + (e && e.message || e)));
 // lighter Chromium: no spare renderer kept ready, no media-key grabbing (Windows handles those), V8 tuned for size
 app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess,HardwareMediaKeyHandling,Translate,AutofillServerCommunication');
 app.commandLine.appendSwitch('js-flags', '--optimize-for-size');
@@ -96,11 +99,17 @@ let beatAt = Date.now();
 setInterval(() => {
   const lag = Date.now() - beatAt - 3000; beatAt = Date.now();
   if (lag > 2000) log(`main process was blocked for ${Math.round(lag / 1000)} s`);
-  if (helper) helper.stdin.write('{"id":0,"cmd":"ping","args":{}}\n');
+  toHelper({ id: 0, cmd: 'ping', args: {} });
 }, 3000);
+// a write to a helper that just exited (an update, a restart) must not turn into an error pop-up
+function toHelper(msg) {
+  if (!helper || helper.stdin.destroyed || !helper.stdin.writable) return false;
+  try { helper.stdin.write(JSON.stringify(msg) + '\n'); return true; } catch { return false; }
+}
 function startHelper() {
   log('starting helper');
   helper = spawn(helperPath(), [], { windowsHide: true });
+  helper.stdin.on('error', (e) => log('helper pipe: ' + e.message));
   let buf = '';
   helper.stdout.setEncoding('utf8');
   helper.stdout.on('data', (chunk) => {
@@ -129,10 +138,9 @@ function startHelper() {
 }
 function call(cmd, args = {}) {
   return new Promise((resolve, reject) => {
-    if (!helper) return reject(new Error('helper not running'));
     const id = ++helperSeq;
     waiting.set(id, { resolve, reject });
-    helper.stdin.write(JSON.stringify({ id, cmd, args }) + '\n');
+    if (!toHelper({ id, cmd, args })) { waiting.delete(id); return reject(new Error('helper not running')); }
     setTimeout(() => { if (waiting.delete(id)) reject(new Error('timeout ' + cmd)); }, 15000);
   });
 }
@@ -224,7 +232,7 @@ function makeDock(ds, isPrimary) {
     if (d.primary) setupShell();
   });
   d.win.on('minimize', () => setTimeout(() => { d.win.restore(); d.win.showInactive(); }, 50)); // Win+D
-  d.win.on('session-end', () => { if (helper) helper.stdin.write(JSON.stringify({ id: 0, cmd: 'sessionend', args: {} }) + '\n'); }); // shutting down: keep the taskbar auto-hidden for the next sign-in
+  d.win.on('session-end', () => toHelper({ id: 0, cmd: 'sessionend', args: {} })); // shutting down: keep the taskbar auto-hidden for the next sign-in
   d.win.on('blur', () => { if (panelDock === d && !trayHold && !holds.shelf && !holds.drag && Date.now() - openedAt > 800) closePanel('focus lost'); });
   return d;
 }
@@ -903,5 +911,5 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   app.isQuitting = true;
   // once stdin closes the helper restores the Windows taskbar and banners (even if Nimbus crashes)
-  if (helper) { helper.stdin.write(JSON.stringify({ id: 0, cmd: 'appbarRemove', args: {} }) + '\n'); helper.stdin.end(); }
+  if (helper) { toHelper({ id: 0, cmd: 'appbarRemove', args: {} }); try { helper.stdin.end(); } catch { /* already gone */ } }
 });
