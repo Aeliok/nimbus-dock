@@ -157,10 +157,11 @@ function decorateApp(a, it) {
 
 // ================================================================ icon styles
 // Themed (like Pixel's): two tones of the accent on a round/square plate. Glyph and Outline (like Niagara Launcher):
-// a white symbol, or just its outline, with no plate (black on Light glass).
+// a white symbol, or just its outline, with no plate (black on Light glass). Apple (like macOS): every icon on the same
+// squircle tile, the icons that already are a tile fill it.
 // The symbol comes from the icon itself: its light parts become holes, its dark/colored parts the shape.
 const themed = new Map();
-const ICON_STYLES = ['themed', 'glyph', 'outline'];
+const ICON_STYLES = ['themed', 'glyph', 'outline', 'apple'];
 const iconStyled = () => ICON_STYLES.includes(S.cfg?.iconTheme);
 function accentHsl() {
   const c = document.createElement('canvas').getContext('2d');
@@ -226,6 +227,7 @@ function themeOne(src, key) {
     const img = new Image();
     img.onload = () => {
       const [, mode, , tone, shape] = key.split('|'), N = 96, light = tone === 'light';
+      if (mode === 'apple') return resolve(appleTile(img, N));
       const G = mode === 'themed' ? 58 : 82, o = (N - G) / 2;
       let m = iconMask(img, G);
       if (mode === 'outline') { const e = erode(m, G, 4); m = m.map((v, i) => Math.max(0, v - e[i])); }
@@ -248,6 +250,57 @@ function themeOne(src, key) {
     img.onerror = reject;
     img.src = src;
   });
+}
+// macOS's squircle: a superellipse, rounder than a rounded square
+function squircle(x, cx, cy, r) {
+  x.beginPath();
+  for (let i = 0; i <= 96; i++) {
+    const t = (i / 96) * Math.PI * 2, c = Math.cos(t), s = Math.sin(t);
+    const px = cx + r * Math.sign(c) * Math.abs(c) ** 0.4, py = cy + r * Math.sign(s) * Math.abs(s) ** 0.4;
+    i ? x.lineTo(px, py) : x.moveTo(px, py);
+  }
+  x.closePath();
+}
+function appleTile(img, N) {
+  const G = 64, s = document.createElement('canvas'); s.width = s.height = G;
+  const sx = s.getContext('2d', { willReadFrequently: true }); sx.drawImage(img, 0, 0, G, G);
+  const d = sx.getImageData(0, 0, G, G).data;
+  // the opaque part's box, how much of it is filled, and the icon's most vivid color
+  let x0 = G, y0 = G, x1 = -1, y1 = -1, best = -1, hue = 220;
+  for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
+    const i = (y * G + x) * 4;
+    if (d[i + 3] < 200) continue;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    const [h, sat, l] = rgb2hsl(d[i], d[i + 1], d[i + 2]), v = sat * (1 - Math.abs(l - 0.5) / 0.5);
+    if (v > best) { best = v; hue = h; }
+  }
+  let filled = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (d[(y * G + x) * 4 + 3] >= 200) filled++;
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1, tile = x1 >= 0 && bw > G * 0.8 && bh > G * 0.8 && filled / (bw * bh) > 0.84;
+  const c = document.createElement('canvas'); c.width = c.height = N;
+  const x = c.getContext('2d'), r = N / 2 - 5, cx = N / 2, cy = N / 2 - 1;
+  // the tile's own shadow
+  x.save(); x.shadowColor = 'rgba(0,0,0,.32)'; x.shadowBlur = 5; x.shadowOffsetY = 2;
+  squircle(x, cx, cy, r); x.fillStyle = '#fff'; x.fill(); x.restore();
+  x.save(); squircle(x, cx, cy, r); x.clip();
+  if (tile) {
+    // already a tile (most Store apps): it fills the squircle
+    const k = img.naturalWidth / G;
+    x.drawImage(img, x0 * k, y0 * k, bw * k, bh * k, cx - r - 1, cy - r - 1, 2 * r + 2, 2 * r + 2);
+  } else {
+    // a free-form icon: on a white tile with a hint of its own color, like macOS does with older icons
+    const g = x.createLinearGradient(0, cy - r, 0, cy + r);
+    g.addColorStop(0, `hsl(${hue}, ${best > 0.1 ? 30 : 0}%, 99%)`); g.addColorStop(1, `hsl(${hue}, ${best > 0.1 ? 22 : 0}%, 89%)`);
+    x.fillStyle = g; x.fillRect(0, 0, N, N);
+    const k = img.naturalWidth / G, side = Math.max(bw, bh) || G, size = r * 1.36;
+    const w = (bw / side) * size, h = (bh / side) * size;
+    x.shadowColor = 'rgba(0,0,0,.22)'; x.shadowBlur = 3; x.shadowOffsetY = 1.5;
+    if (x1 >= 0) x.drawImage(img, x0 * k, y0 * k, bw * k, bh * k, cx - w / 2, cy - h / 2, w, h);
+  }
+  x.restore();
+  // a thin light edge on top, as on macOS
+  x.save(); squircle(x, cx, cy, r - 0.5); x.strokeStyle = 'rgba(255,255,255,.35)'; x.lineWidth = 1; x.stroke(); x.restore();
+  return c.toDataURL('image/png');
 }
 function hsl2rgb(h, s, l) {
   s /= 100; l /= 100;
