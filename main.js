@@ -33,7 +33,7 @@ const zoom = () => cfg.scale * BASE_ZOOM;
 const display = () => screen.getPrimaryDisplay();
 const run = (cmd) => exec(cmd, { windowsHide: true });
 
-function log(line) { try { fs.appendFileSync(LOG_PATH, `[${new Date().toISOString()}] ${line}\n`); } catch { /* disco */ } }
+function log(line) { try { fs.appendFileSync(LOG_PATH, `[${new Date().toISOString()}] ${line}\n`); } catch { /* disk unavailable */ } }
 
 // ---------------------------------------------------------------- configuration
 function defaultPinned() {
@@ -201,7 +201,7 @@ function makeWin(file, opts = {}, query) {
   w.setAlwaysOnTop(true, 'pop-up-menu');
   w.loadFile(path.join(__dirname, 'renderer', file), query ? { query } : undefined);
   w.webContents.on('did-finish-load', () => w.webContents.setZoomFactor(zoom()));
-  w.webContents.on('render-process-gone', (_e, d) => { log(`${file} terminato: ${d.reason}`); w.reload(); });
+  w.webContents.on('render-process-gone', (_e, d) => { log(`${file} crashed: ${d.reason}`); w.reload(); });
   return w;
 }
 

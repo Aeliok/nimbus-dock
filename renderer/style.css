@@ -427,7 +427,7 @@ img.art, .pill-art { cursor: pointer; }
 .set .seg { width: max-content; }
 
 /* =========================================================
-   LIQUID GLASS — vetro scuro (default) e chiaro, forme a capsula
+   LIQUID GLASS — dark (default) and light glass, capsule shapes
    ========================================================= */
 .theme-glass {
   --accent: #0a84ff; --accent-bg: #0a84ff; --accent-fg: #fff; --fill: #fff;
