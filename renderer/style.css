@@ -637,9 +637,7 @@ img.art, .pill-art { cursor: pointer; }
 .square .isl-in { border-radius: 3px; } .square .isl-art, .square .isl-ic { border-radius: 2px; }
 
 /* ---------- icons: attention, unread badge, progress ---------- */
-.app.attn > img, .app.attn > .ph { animation: nb-bounce .85s cubic-bezier(.3, .7, .4, 1) 3; }
 .app.attn::after { content: ""; position: absolute; bottom: -6px; left: 50%; height: 3px; border-radius: 3px; transform: translateX(-50%); width: 14px !important; background: #ff9f0a !important; animation: nb-pulse 1.1s ease-in-out infinite; }
-@keyframes nb-bounce { 0%, 100% { transform: translateY(0); } 30% { transform: translateY(-11px); } 55% { transform: translateY(0); } 72% { transform: translateY(-4px); } }
 @keyframes nb-pulse { 50% { opacity: .35; } }
 .badge-n { position: absolute; top: -4px; right: -5px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; background: #ff3b30; color: #fff;
   font-size: 9.5px; font-weight: 700; line-height: 15px; text-align: center; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); pointer-events: none; }
