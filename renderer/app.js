@@ -13,7 +13,7 @@ const S = {
   stats: null, netPrev: null, cpuHist: Array(40).fill(0), gpuHist: Array(40).fill(0), netHist: Array(40).fill(0), netRate: { rx: 0, tx: 0 },
   radios: { wifi: null, bt: null }, dark: null, vol: 50, mute: false, bright: null, ssid: '', res: '',
   weather: null, weatherAt: 0, weatherErr: '', place: '',
-  walls: [], wallIdx: 0, wallCur: '', wallFilter: '', thumbs: new Map(),
+  walls: [], wallIdx: 0, wallCur: '', wallFilter: '', wallIndexed: false,
   shutdownAt: 0, weekOffset: 0, selDay: new Date(),
   timer: { mode: 'timer', total: 600, left: 600, running: false, endAt: 0, swStart: 0, swAcc: 0 },
   remDraft: { day: new Date(), allDay: false, mins: ((new Date().getHours() + 1) % 24) * 60 },
@@ -530,6 +530,7 @@ function buildTabs() {
       <label class="txt">${ico('search', 13)}<input placeholder="Search wallpapers" data-wsearch spellcheck="false"></label>
       <span class="sub grow ellip" data-wname style="text-align:center"></span>
       <button class="ibtn" data-wprev>${ico('left', 14)}</button><button class="ibtn" data-wnext>${ico('right', 14)}</button>
+      <button class="ibtn" data-wscan title="Read the folder again">${ico('restart', 14)}</button>
       <button class="ibtn" data-wfolder title="Choose folder">${ico('folder', 14)}</button>
     </div>
     <div class="carousel"><div class="track"></div></div>
@@ -634,8 +635,9 @@ function wireTabs() {
     api.hold('input', true);
     const f = await api.wallPickFolder();
     api.hold('input', false);
-    if (f) { await saveCfg({ wallFolder: f }); loadWalls(); }
+    if (f) { await saveCfg({ wallFolder: f }); scanWalls(); }
   };
+  $('[data-wscan]').onclick = scanWalls;
   $('.carousel').addEventListener('wheel', (e) => {
     S.wallIdx = Math.max(0, Math.min(filteredWalls().length - 1, S.wallIdx + Math.sign(e.deltaY || e.deltaX)));
     renderWalls();
@@ -1074,9 +1076,11 @@ function renderWeather() {
 
 // ================================================================ wallpapers
 const filteredWalls = () => S.walls.filter((w) => w.name.toLowerCase().includes(S.wallFilter));
+// the list comes from the last Refresh (see wall:scan): opening the tab doesn't touch the folder
 async function loadWalls() {
-  const [list, cur] = await Promise.all([api.wallList(S.cfg.wallFolder), api.helper('wallget').catch(() => '')]);
-  S.walls = list;
+  const [index, cur] = await Promise.all([api.wallIndex(), api.helper('wallget').catch(() => '')]);
+  S.walls = index.items || [];
+  S.wallIndexed = !!index.items;
   S.wallCur = cur || '';
   const ci = filteredWalls().findIndex((w) => w.path.toLowerCase() === S.wallCur.toLowerCase());
   if (ci >= 0) S.wallIdx = ci;
@@ -1087,7 +1091,7 @@ function renderWalls(rebuild) {
   const list = filteredWalls(), track = $('.track');
   if (rebuild || track.childElementCount !== list.length || track.dataset.f !== S.wallFilter) {
     track.dataset.f = S.wallFilter;
-    track.innerHTML = list.length ? '' : `<div class="empty" style="width:300px;transform:translateX(-50%)">${S.walls.length ? 'No results' : 'No images: choose a folder'}</div>`;
+    track.innerHTML = list.length ? '' : `<div class="empty" style="width:300px;transform:translateX(-50%)">${S.walls.length ? 'No results' : S.wallIndexed ? 'No images in this folder' : 'Press ↻ to read the folder'}</div>`;
     list.forEach((w, i) => {
       const d = el(`<div class="wall" title="${esc(w.name)}"><span class="ok">${ico('check', 10, 'stroke-width="3"')}</span></div>`);
       d.onclick = () => {
@@ -1102,15 +1106,20 @@ function renderWalls(rebuild) {
     const w = list[i];
     d.classList.toggle('sel', i === S.wallIdx);
     d.classList.toggle('cur', w.path.toLowerCase() === S.wallCur.toLowerCase());
-    if (Math.abs(i - S.wallIdx) <= 4 && !d.style.backgroundImage) {
-      const cached = S.thumbs.get(w.path);
-      if (cached) d.style.backgroundImage = `url("${cached}")`;
-      else api.wallThumb(w.path).then((u) => { if (u) { S.thumbs.set(w.path, u); d.style.backgroundImage = `url("${u}")`; } });
-    }
+    if (Math.abs(i - S.wallIdx) <= 4 && !d.style.backgroundImage) d.style.backgroundImage = `url("${w.thumb}")`;
   });
   if (items.length) track.style.transform = `translateX(${-(S.wallIdx * 178 + 85)}px)`;
   $('[data-wname]').textContent = list.length ? `${list[S.wallIdx].name}  ${S.wallIdx + 1}/${list.length}` : (S.cfg.wallFolder || '').split('\\').pop();
 }
+
+async function scanWalls() {
+  const b = $('[data-wscan]');
+  b.disabled = true; b.classList.add('spin');
+  const index = await api.wallScan().catch(() => null);
+  b.disabled = false; b.classList.remove('spin');
+  if (index) { S.wallIdx = 0; loadWalls(); }
+}
+api.on('wall:progress', ({ done, total }) => { const n = $('[data-wname]'); if (n) n.textContent = `Reading ${done}/${total}…`; });
 
 // ================================================================ power
 let confirmT = 0;

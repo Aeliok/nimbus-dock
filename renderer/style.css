@@ -386,6 +386,8 @@ img.art, .pill-art { cursor: pointer; }
 .walls { width: 640px; display: flex; flex-direction: column; gap: 8px; }
 .walls .row .txt { width: 170px; display: flex; align-items: center; gap: 6px; }
 .walls .row .txt input { width: 100%; }
+.ibtn.spin svg { animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .carousel { position: relative; height: 128px; overflow: hidden; -webkit-mask: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent); }
 .track { position: absolute; left: 50%; top: 0; height: 100%; display: flex; align-items: center; gap: 8px; transition: transform .45s var(--ease); }
 .wall { width: 170px; height: 104px; border-radius: 11px; flex: none; background: var(--card) center/cover; transform: scale(.78); opacity: .45; transition: transform .45s var(--ease), opacity .3s, box-shadow .3s; position: relative; }
