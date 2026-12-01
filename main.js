@@ -393,7 +393,8 @@ function pollCursor() {
       else if (entered && !trayHold && !inputHold && !holds.sticky && !holds.shelf && !holds.drag && !closeT) closeT = setTimeout(() => { closeT = null; closePanel('mouse left'); }, 700);
     }
   }
-  if (popAnchor && popAutoHide && !overAny && !overPop) schedulePopHide();
+  // previews go away as soon as the cursor leaves their app icon (and isn't on its way into them)
+  if (popAnchor && popAutoHide && !overPop && !overAnchor(p)) schedulePopHide();
   else clearTimeout(popHideT), popHideT = null;
   setClickWatch(!!panelDock || overAny || !!overPop || overToast(p));
 }
@@ -442,7 +443,13 @@ function placePop(sz) {
   if (!W.pop.isVisible()) { W.pop.showInactive(); updateDock(popDock); }
   W.pop.moveTop(); // an open panel has focus and Windows raises it: bring the popup back above it
 }
-function schedulePopHide() { if (!popHideT) popHideT = setTimeout(() => { popHideT = null; closePop(); }, 280); }
+function schedulePopHide() { if (!popHideT) popHideT = setTimeout(() => { popHideT = null; closePop(); }, 160); }
+// the icon a popup belongs to, from its top down to the screen edge, a little wider
+function overAnchor(p) {
+  if (popDock.win.isDestroyed()) return false;
+  const b = popDock.win.getBounds(), z = zoom(), r = popAnchor;
+  return p.x >= b.x + (r.x - 6) * z && p.x <= b.x + (r.x + r.w + 6) * z && p.y >= b.y + (r.top - 10) * z;
+}
 // the popup is emptied before hiding it: when it reopens Windows won't show the old content
 function closePop() {
   clearTimeout(popHideT); popHideT = null;

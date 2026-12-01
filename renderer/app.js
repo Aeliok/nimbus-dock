@@ -158,6 +158,8 @@ for (const b of $$('.chev')) b.onclick = () => {
   api.popShow('tray', S.tray, anchorOf(b), false);
 };
 api.on('pop:closed', () => $$('.chev').forEach((x) => x.classList.remove('open')));
+// a click anywhere else in the dock or panel closes the open popup (the buttons that toggle one handle it themselves)
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.chev, .stack')) api.popHide(); }, true);
 for (const b of $$('.bar > button')) b.addEventListener('mouseenter', () => { if (b.id !== 'trayBtn') api.popHide(); });
 // mouse wheel over quick settings: volume
 // mouse wheel: over an app it cycles its windows, over the rest of the dock it changes the volume
@@ -507,8 +509,8 @@ function buildTabs() {
       <div class="slider-wrap" data-brightwrap><input type="range" min="0" max="100" data-bright>${ico('sun', 11)}<span class="pct"></span></div>
       <div class="mix-mini" data-mixmini></div>
       <div class="tiles">
-        ${tile('data-wifilist', 'wifi', 'Networks', 'Nearby Wi-Fi')}
-        ${tile('data-audio', 'vol', 'Audio', 'Output and apps')}
+        ${tile('data-wifilist', 'wifi', 'Networks', 'Wi-Fi list')}
+        ${tile('data-audio', 'vol', 'Audio', 'Mixer')}
       </div>
       <div class="batts" data-batts></div>
     </div>
@@ -1291,7 +1293,10 @@ const startIconObs = new IntersectionObserver((entries) => {
 async function loadStartIcon(b) {
   const id = b.dataset.id;
   if (!startIconCache.has(id)) startIconCache.set(id, await api.startIcon(id));
-  const u = startIconCache.get(id), si = $('.si', b);
+  let u = startIconCache.get(id);
+  // the chosen icon style (Themed, Glyph, Outline) applies to Start's apps too
+  if (u && iconStyled()) { await themeIcons([u]); u = shownIcon(u); }
+  const si = $('.si', b);
   if (u && si) si.innerHTML = `<img src="${u}" alt="">`;
 }
 const usage = (id) => (S.cfg.startUsage || {})[id] || { n: 0, t: 0 };
@@ -1584,7 +1589,8 @@ async function renderMixMini() {
     const icons = await Promise.all(sess.map((x) => (x.exe ? api.fileIcon(x.exe).catch(() => '') : '')));
     box.innerHTML = sess.map((x, i) => `<div class="mixm">
       <button class="mixm-ic${x.mute ? ' muted' : ''}" data-smute="${x.pid}" ${x.mute ? '' : 'data-on'}>${icons[i] ? `<img src="${icons[i]}" alt="">` : ico('music', 12)}</button>
-      <div class="slider-wrap grow"><input type="range" class="thin" min="0" max="100" value="${x.vol}" data-svol="${x.pid}"><span class="pct thin-pct"></span></div></div>`).join('');
+      <div class="col grow mixm-c"><span class="mixm-n ellip">${esc(x.name)}</span>
+      <div class="slider-wrap"><input type="range" class="thin" min="0" max="100" value="${x.vol}" data-svol="${x.pid}"><span class="pct thin-pct"></span></div></div></div>`).join('');
     box.hidden = !sess.length;
   }
   for (const x of sess) {

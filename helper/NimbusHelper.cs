@@ -482,6 +482,7 @@ static class Shell {
   static IntPtr kbHook = IntPtr.Zero; static int timerTicks;
   [DllImport("user32.dll")] static extern bool RegisterShellHookWindow(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetProp(IntPtr h, string name, IntPtr data);
+  [DllImport("user32.dll", EntryPoint = "ChangeWindowMessageFilterEx")] static extern bool AllowMsg(IntPtr h, uint msg, uint action, IntPtr info);
   static IntPtr band = IntPtr.Zero, hookTarget = IntPtr.Zero;
 
   static WndProcD wndProc; static WinEventD evProc; static KbProcD kbProc;
@@ -516,6 +517,9 @@ static class Shell {
     RegisterClass(ref wt);
     hookTarget = CreateWindowEx(0x80, "NimbusHookTarget", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
     ExplorerHook.Init(hookTarget);
+    // when Nimbus runs with more rights than an app (started by the installer as administrator), Windows drops the app's
+    // tray and taskbar-button messages unless they're allowed explicitly
+    foreach (uint msg in new uint[] { 0x4A, 0x400 + 64, 0x400 + 65, 0x400 + 79, 0x400 + 85 }) { AllowMsg(me, msg, 1, IntPtr.Zero); AllowMsg(band, msg, 1, IntPtr.Zero); }
     shellMsg = N.RegisterWindowMessage("SHELLHOOK");
     RegisterShellHookWindow(me);
     evProc = OnWinEvent;
@@ -539,6 +543,8 @@ static class Shell {
     if (m == 0x113) {
       if (!lowered) KeepOnTop(); Tray.Cleanup(); ExplorerHook.Update();
       // Windows quietly drops a keyboard hook that was slow to answer (often while a game is running): put it back every 20 s
+      // apps that were still starting when Nimbus asked for their tray icons get asked once more
+      if (timerTicks == 5) N.PostMessage(new IntPtr(0xffff), N.RegisterWindowMessage("TaskbarCreated"), IntPtr.Zero, IntPtr.Zero);
       if (++timerTicks % 10 == 0) { var old = kbHook; kbHook = SetWindowsHookEx(13, kbProc, Marshal.GetHINSTANCE(typeof(Shell).Module), 0); if (old != IntPtr.Zero) UnhookWindowsHookEx(old); }
       return IntPtr.Zero;
     }
@@ -708,10 +714,12 @@ static class Tray {
       if (d.dwMessage == 4) { if (it != null) it.version = n.uVersion; return; }
       if (d.dwMessage != 0 && d.dwMessage != 1) return;
       if (it == null) {
-        if (d.dwMessage == 1) return;
+        // an icon added before Nimbus started that only gets updated now: it counts as new (if it brings its picture)
+        if (d.dwMessage == 1 && ((n.uFlags & 0x2) == 0 || n.hIcon == 0)) return;
         it = new Item { hwnd = n.hWnd, uid = n.uID };
         uint pid; N.GetWindowThreadProcessId(new IntPtr(n.hWnd), out pid); it.pid = pid;
         items[k] = it;
+        try { Program.Log("tray: + " + Path.GetFileName(N.ExePath(pid))); } catch { }
       }
       it.hwnd = n.hWnd; it.uid = n.uID;
       if ((n.uFlags & 0x1) != 0) it.cb = n.uCallbackMessage;
@@ -1284,11 +1292,22 @@ static class Mixer {
       if (info != null && !info.Any(x => x.pid == p)) {
         float lv; bool m; v.GetMasterVolume(out lv); v.GetMute(out m);
         string exe = N.ExePath(p), dn; s.GetDisplayName(out dn);
-        if (string.IsNullOrEmpty(dn) || dn.StartsWith("@")) dn = Path.GetFileNameWithoutExtension(exe);
+        if (string.IsNullOrEmpty(dn) || dn.StartsWith("@")) dn = AppName(exe);
         info.Add(new AudioSession { pid = p, name = dn, exe = exe, vol = (int)Math.Round(lv * 100), mute = m });
       }
     }
     return r;
+  }
+  // the name an app shows ("Firefox", "Steam"), not its file name; read once per program
+  static readonly Dictionary<string, string> names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+  static string AppName(string exe) {
+    if (string.IsNullOrEmpty(exe)) return "";
+    string n;
+    if (names.TryGetValue(exe, out n)) return n;
+    try { n = System.Diagnostics.FileVersionInfo.GetVersionInfo(exe).FileDescription; } catch { n = null; }
+    if (string.IsNullOrWhiteSpace(n) || n.Length > 40) n = Path.GetFileNameWithoutExtension(exe);
+    names[exe] = n.Trim();
+    return names[exe];
   }
   public static List<AudioSession> Sessions() { var l = new List<AudioSession>(); All(l); return l; }
   public static void SetVolume(uint pid, int vol) { var g = Guid.Empty; foreach (var kv in All(null)) if (kv.Key == pid) kv.Value.SetMasterVolume(vol / 100f, ref g); }
