@@ -343,7 +343,7 @@ function setPanel(d, open) {
 const closePanel = (why) => { if (!panelDock) return; log('panel closed: ' + (why || 'other')); panelDock.win.webContents.send('closePanel'); };
 // a click anywhere outside the open panel (and its popup) closes it, even if Nimbus never got the focus
 // Windows sometimes swallows clicks on Nimbus's non-activating windows (the dock, the previews): the cursor moves over
-// them fine but the click never arrives. The helper reports every mouse press while the cursor is over Nimbus; when the
+// them fine but the click never arrives (the toasts too). The helper reports every mouse press while the cursor is over Nimbus; when the
 // page didn't see the press itself, the click is replayed in the page at the same spot.
 let watchOn = null;
 function setClickWatch(on) { if (on !== watchOn) { watchOn = on; safe(call('clickwatch', { on })); } }
@@ -352,16 +352,18 @@ function rescueClick(pt) {
   const p = screen.screenToDipPoint(pt), at = Date.now();
   let win = null;
   if (W.pop?.isVisible() && inside(p, W.pop.getBounds())) win = W.pop;
+  else if (overToast(p)) win = W.toast;
   else { const d = docks.find((x) => !x.hidden && x.win.isVisible() && inside(p, toScreen(x, x.rect))); if (d) win = d.win; }
   if (!win) return;
   const b = win.getBounds(), z = win.webContents.getZoomFactor(), wc = win.webContents;
   const x = (p.x - b.x) / z, y = (p.y - b.y) / z, button = pt.b & 1 ? 0 : pt.b & 2 ? 2 : 1;
   setTimeout(() => {
     if (wc.isDestroyed() || (wc.nimbusDownAt || 0) > at - 400) return; // the page got it: nothing to do
-    log(`click rescued (${win === W.pop ? 'popup' : 'dock'} ${Math.round(x)},${Math.round(y)})`);
+    log(`click rescued (${win === W.pop ? 'popup' : win === W.toast ? 'toast' : 'dock'} ${Math.round(x)},${Math.round(y)})`);
     wc.send('synthclick', { x, y, button });
   }, 180);
 }
+const overToast = (p) => W.toast && !W.toast.isDestroyed() && W.toast.isVisible() && inside(p, W.toast.getBounds());
 function outsideClick(pt) {
   if (!panelDock || holds.shelf || holds.drag || trayHold) return;
   const p = screen.screenToDipPoint(pt);
@@ -393,7 +395,7 @@ function pollCursor() {
   }
   if (popAnchor && popAutoHide && !overAny && !overPop) schedulePopHide();
   else clearTimeout(popHideT), popHideT = null;
-  setClickWatch(!!panelDock || overAny || !!overPop);
+  setClickWatch(!!panelDock || overAny || !!overPop || overToast(p));
 }
 
 // reserved band at the bottom (main Floating dock, always visible, only if the user opts in) and the zone for smart auto-hide

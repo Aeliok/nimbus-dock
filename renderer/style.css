@@ -546,13 +546,13 @@ img.art, .pill-art { cursor: pointer; }
 #toasts { display: flex; flex-direction: column; gap: 8px; width: 368px; padding: 14px; }
 .toast {
   display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 18px;
-  background: rgba(10, 10, 12, .96); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08), 0 8px 22px rgba(0, 0, 0, .45);
+  background: rgba(10, 10, 12, .96); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); /* no drop shadow: the window's edge would cut it */
   animation: toastin .45s var(--ease); transition: opacity .3s, transform .3s var(--ease);
 }
 .toast.out { opacity: 0; transform: translateX(24px); }
 .toast .note-ic, .toast .note-ic img { width: 32px; height: 32px; }
 @keyframes toastin { from { opacity: 0; transform: translateY(16px) scale(.96); } }
-.theme-glass .toast { background: linear-gradient(180deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, 0) 40%), rgba(8, 8, 10, .92); box-shadow: var(--spec), 0 8px 22px rgba(0, 0, 0, .4); border-radius: 22px; }
+.theme-glass .toast { background: linear-gradient(180deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, 0) 40%), rgba(8, 8, 10, .92); box-shadow: var(--spec); border-radius: 22px; }
 .theme-glasslight .toast { background: rgba(248, 248, 252, .96); color: #0b0b10; }
 
 /* ---------- Virtual desktops ---------- */
