@@ -307,7 +307,7 @@ function meterCheck() {
   meterOn = want;
   api.helper('meter', { on: want }).catch(() => {});
   $('.pill').classList.toggle('live', want);
-  if (!want) $$('.pill .bars i').forEach((b) => { b.style.height = ''; });
+  if (!want) $$('.pill .bars i').forEach((b) => { b.style.transform = ''; });
 }
 setInterval(meterCheck, 1000);
 const lv = [0, 0, 0, 0];
@@ -317,7 +317,7 @@ api.on('peak', (p) => {
   bars.forEach((b, i) => {
     const target = Math.min(1, p * 1.6 * (0.55 + 0.45 * Math.abs(Math.sin(t * (2.1 + i * 1.3) + i))));
     lv[i] = target > lv[i] ? target : lv[i] * 0.78 + target * 0.22; // fast attack, slow release
-    b.style.height = Math.round(18 + lv[i] * 82) + '%';
+    b.style.transform = `scaleY(${(0.18 + lv[i] * 0.82).toFixed(3)})`;
   });
 });
 
