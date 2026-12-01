@@ -93,9 +93,15 @@ static class Commands {
       case "dockzone": Watch.Zone = new[] { (int)L(a, "top"), (int)L(a, "left"), (int)L(a, "right") }; return true;
       case "minrects": Shell.SetMinRects(Arr(a, "hw"), Arr(a, "r"), Arr(a, "d")); return true;
       case "keys": Win.Keys(Arr(a, "vks").Select(x => (byte)x).ToArray()); return true;
-      case "winact": // a Peek still on would undo the activation: end it and let Windows restore the other windows first
-        if (Extra.PeekOn) { Extra.Peek(0, false, 0); Thread.Sleep(90); }
-        Win.Activate(L(a, "hwnd"), B(a, "toggle")); return true;
+      case "winact": {
+        // with Peek on, the window it shows comes to the front first and Peek ends after: the other windows fade back
+        // in behind it instead of flashing up before the switch. If ending Peek took the focus away, it's given back.
+        bool peeked = Extra.PeekOn;
+        IntPtr target = new IntPtr(L(a, "hwnd"));
+        Win.Activate(L(a, "hwnd"), B(a, "toggle"));
+        if (peeked) { Extra.Peek(0, false, 0); Thread.Sleep(60); if (N.GetForegroundWindow() != target) Win.ForceForeground(target); }
+        return true;
+      }
       case "winclose": foreach (var h in Arr(a, "hwnds")) Win.Close(h); return true;
       case "focus": Win.ForceForeground(new IntPtr(L(a, "hwnd"))); return true;
       case "refocus": Win.Refocus(); return true;

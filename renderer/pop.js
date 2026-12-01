@@ -89,9 +89,8 @@ pop.addEventListener('click', (e) => {
   if (r) { api.appsRun(data.exe, data.actions[+r.dataset.run][1]); api.popHide(); return; }
   const pv = e.target.closest('[data-hw]');
   if (pv) {
-    // end Peek first, otherwise turning it off afterwards undoes the activation
-    clearTimeout(peekT);
-    if (peeking) { peeking = 0; api.peek(0, false); }
+    // the helper brings the window forward and only then ends Peek (no flash of the other windows)
+    clearTimeout(peekT); peeking = 0;
     api.helper('winact', { hwnd: +pv.dataset.hw, toggle: false });
     api.popHide();
     return;
