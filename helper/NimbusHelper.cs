@@ -280,6 +280,7 @@ static class Win {
   }
   public static void Close(long hw) { N.PostMessage(new IntPtr(hw), 0x10, IntPtr.Zero, IntPtr.Zero); }
   public static void Keys(byte[] ks) {
+    if (ks.Length > 0 && (ks[0] == 0x5B || ks[0] == 0x5C)) Shell.AllowStartUntil = DateTime.UtcNow.AddSeconds(3); // Nimbus asked for Windows' Start
     foreach (var k in ks) N.keybd_event(k, 0, 0, UIntPtr.Zero);
     for (int i = ks.Length - 1; i >= 0; i--) N.keybd_event(ks[i], 0, 2, UIntPtr.Zero);
   }
@@ -405,6 +406,8 @@ static class Shell {
   [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventD cb, uint pid, uint tid, uint flags);
   [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, KbProcD fn, IntPtr mod, uint tid);
   [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+  static IntPtr kbHook = IntPtr.Zero; static int timerTicks;
   [DllImport("user32.dll")] static extern bool RegisterShellHookWindow(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetProp(IntPtr h, string name, IntPtr data);
   static IntPtr band = IntPtr.Zero;
@@ -442,7 +445,7 @@ static class Shell {
     SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, evProc, 0, 0, 0x2); // window shown
     SetWinEventHook(0x0003, 0x0003, IntPtr.Zero, evProc, 0, 0, 0x2); // foreground change
     kbProc = KbHook;
-    SetWindowsHookEx(13, kbProc, inst, 0);
+    kbHook = SetWindowsHookEx(13, kbProc, inst, 0);
     // apps register their tray icons again: now we receive them (and forward them to Explorer)
     N.PostMessage(new IntPtr(0xffff), N.RegisterWindowMessage("TaskbarCreated"), IntPtr.Zero, IntPtr.Zero);
     MSG m;
@@ -456,7 +459,12 @@ static class Shell {
   }
 
   static IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l) {
-    if (m == 0x113) { if (!lowered) KeepOnTop(); Tray.Cleanup(); return IntPtr.Zero; }
+    if (m == 0x113) {
+      if (!lowered) KeepOnTop(); Tray.Cleanup();
+      // Windows quietly drops a keyboard hook that was slow to answer (often while a game is running): put it back every 20 s
+      if (++timerTicks % 10 == 0) { var old = kbHook; kbHook = SetWindowsHookEx(13, kbProc, Marshal.GetHINSTANCE(typeof(Shell).Module), 0); if (old != IntPtr.Zero) UnhookWindowsHookEx(old); }
+      return IntPtr.Zero;
+    }
     if (shellMsg != 0 && m == shellMsg) {
       long code = w.ToInt64() & 0xFFFF;
       if (code == 0x8006) Live.Attention(l.ToInt64(), true);                  // HSHELL_FLASH: the app wants attention
@@ -479,8 +487,22 @@ static class Shell {
     return DefWindowProc(h, m, w, l);
   }
 
+  // Windows' own Start or Search opened anyway (the key went to an app running as administrator, which the keyboard
+  // hook can't see): close it and open Nimbus instead. Not when Nimbus itself asked for Windows' Start.
+  public static DateTime AllowStartUntil;
+  static void StartFallback(IntPtr hwnd) {
+    if (DateTime.UtcNow < AllowStartUntil) return;
+    uint pid; N.GetWindowThreadProcessId(hwnd, out pid);
+    string exe = System.IO.Path.GetFileName(N.ExePath(pid)).ToLowerInvariant();
+    bool start = exe == "startmenuexperiencehost.exe", search = exe == "searchhost.exe" || exe == "searchapp.exe";
+    if (!start && !(search && HotKeysOn)) return;
+    N.keybd_event(0x1B, 0, 0, UIntPtr.Zero); N.keybd_event(0x1B, 0, 2, UIntPtr.Zero); // Esc closes it
+    Program.Log("Windows " + (start ? "Start" : "Search") + " opened behind Nimbus's back: showing Nimbus instead");
+    if (start) StartPresses++; else HotKeys.Enqueue("S");
+  }
   static void OnWinEvent(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time) {
     if (!Taskbar.Hidden || obj != 0) return;
+    if (ev == 0x0003) { try { StartFallback(hwnd); } catch { } }
     if (ev == 0x8002) { string c = N.ClassOf(hwnd); if (c != "Shell_TrayWnd" && c != "Shell_SecondaryTrayWnd") return; }
     Taskbar.KeepHidden();
   }
