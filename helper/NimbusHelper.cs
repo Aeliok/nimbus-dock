@@ -280,7 +280,7 @@ static class Win {
   }
   public static void Close(long hw) { N.PostMessage(new IntPtr(hw), 0x10, IntPtr.Zero, IntPtr.Zero); }
   public static void Keys(byte[] ks) {
-    if (ks.Length > 0 && (ks[0] == 0x5B || ks[0] == 0x5C)) Shell.AllowStartUntil = DateTime.UtcNow.AddSeconds(3); // Nimbus asked for Windows' Start
+    if (ks.Length > 0 && (ks[0] == 0x5B || ks[0] == 0x5C)) { Shell.AllowStartUntil = DateTime.UtcNow.AddSeconds(3); ExplorerHook.Claim(false); } // Nimbus asked for Windows' Start
     foreach (var k in ks) N.keybd_event(k, 0, 0, UIntPtr.Zero);
     for (int i = ks.Length - 1; i >= 0; i--) N.keybd_event(ks[i], 0, 2, UIntPtr.Zero);
   }
@@ -382,6 +382,78 @@ static class Taskbar {
   }
 }
 
+// ---------------------------------------------------------------- inside Explorer
+// NimbusHook.dll is loaded into Explorer's desktop and taskbar threads with a message hook (as Open-Shell and StartAllBack
+// do). There it catches the "open Start" command, which Explorer gets for the Windows key even when the key was pressed
+// in a game or an app running as administrator, and hands it to Nimbus while Nimbus claims it. If Nimbus isn't running,
+// or gives Start back to Windows, the command goes through untouched.
+static class ExplorerHook {
+  delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibrary(string path);
+  [DllImport("kernel32.dll", CharSet = CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr mod, string name);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, IntPtr fn, IntPtr mod, uint tid);
+  [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+  [DllImport("user32.dll")] static extern bool ChangeWindowMessageFilterEx(IntPtr h, uint msg, uint action, IntPtr info);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetProp(IntPtr h, string name, IntPtr data);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr h, string name);
+
+  static IntPtr target, mod, proc, tray;
+  static readonly List<IntPtr> hooks = new List<IntPtr>();
+  static bool claimed, failed;
+
+  public static void Init(IntPtr t) {
+    target = t;
+    if (t == IntPtr.Zero || !Environment.Is64BitProcess) return;
+    ChangeWindowMessageFilterEx(t, 0x8001, 1, IntPtr.Zero); // Explorer may run with less rights than Nimbus
+    try {
+      string src = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "NimbusHook.dll");
+      if (!File.Exists(src)) { Program.Log("explorer hook: NimbusHook.dll not found"); return; }
+      // Explorer keeps the DLL loaded until it restarts: it gets a copy, so the installer can still replace the original
+      byte[] bytes = File.ReadAllBytes(src);
+      string hash;
+      using (var md5 = System.Security.Cryptography.MD5.Create()) hash = BitConverter.ToString(md5.ComputeHash(bytes)).Replace("-", "").Substring(0, 12).ToLowerInvariant();
+      string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Nimbus", "hook");
+      Directory.CreateDirectory(dir);
+      string dll = Path.Combine(dir, "NimbusHook-" + hash + ".dll");
+      if (!File.Exists(dll)) File.WriteAllBytes(dll, bytes);
+      mod = LoadLibrary(dll);
+      if (mod != IntPtr.Zero) proc = GetProcAddress(mod, "GetMsgProc");
+      if (proc == IntPtr.Zero) Program.Log("explorer hook: could not load " + dll + " (" + Marshal.GetLastWin32Error() + ")");
+    } catch (Exception e) { Program.Log("explorer hook: " + e.Message); }
+    Update();
+  }
+
+  // Nimbus claims Start while its dock replaces the taskbar, unless it just asked for Windows' own Start
+  public static void Claim(bool on) {
+    if (target == IntPtr.Zero || on == claimed) return;
+    claimed = on;
+    if (on) SetProp(target, "NimbusClaim", new IntPtr(1)); else RemoveProp(target, "NimbusClaim");
+  }
+
+  // every 2 s: keep the claim up to date and hook Explorer again after it restarted
+  public static void Update() {
+    Claim(Taskbar.Hidden && DateTime.UtcNow >= Shell.AllowStartUntil);
+    if (proc == IntPtr.Zero || failed) return;
+    IntPtr t = Taskbar.Primary();
+    if (t == IntPtr.Zero || t == tray) return;
+    foreach (var h in hooks) UnhookWindowsHookEx(h);
+    hooks.Clear();
+    var threads = new List<uint>();
+    foreach (var w in new[] { t, GetShellWindow() }) {
+      if (w == IntPtr.Zero) continue;
+      uint pid, tid = N.GetWindowThreadProcessId(w, out pid);
+      if (tid == 0 || threads.Contains(tid)) continue;
+      IntPtr h = SetWindowsHookEx(3, proc, mod, tid); // WH_GETMESSAGE
+      if (h == IntPtr.Zero) { Program.Log("explorer hook: SetWindowsHookEx failed (" + Marshal.GetLastWin32Error() + ")"); failed = true; return; }
+      hooks.Add(h); threads.Add(tid);
+      N.PostMessage(w, 0, IntPtr.Zero, IntPtr.Zero); // a message makes the thread load the DLL now
+    }
+    tray = t;
+    Program.Log("explorer hook: in Explorer (" + threads.Count + " thread" + (threads.Count == 1 ? "" : "s") + ")");
+  }
+}
+
 // ---------------------------------------------------------------- shell: tray host, appbar, keyboard hook, minimize
 public class TrayIcon { public string id { get; set; } public string tip { get; set; } public string icon { get; set; } }
 
@@ -410,7 +482,7 @@ static class Shell {
   static IntPtr kbHook = IntPtr.Zero; static int timerTicks;
   [DllImport("user32.dll")] static extern bool RegisterShellHookWindow(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetProp(IntPtr h, string name, IntPtr data);
-  static IntPtr band = IntPtr.Zero;
+  static IntPtr band = IntPtr.Zero, hookTarget = IntPtr.Zero;
 
   static WndProcD wndProc; static WinEventD evProc; static KbProcD kbProc;
   static IntPtr me = IntPtr.Zero;
@@ -439,6 +511,11 @@ static class Shell {
     RegisterClass(ref wb);
     band = CreateWindowEx(0x80, "MSTaskSwWClass", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
     if (band != IntPtr.Zero) SetProp(me, "TaskbandHWND", band);
+    // NimbusHook.dll, inside Explorer, sends the Windows key here (see ExplorerHook)
+    var wt = new WNDCLASS { lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProc), hInstance = inst, lpszClassName = "NimbusHookTarget" };
+    RegisterClass(ref wt);
+    hookTarget = CreateWindowEx(0x80, "NimbusHookTarget", "", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, inst, IntPtr.Zero);
+    ExplorerHook.Init(hookTarget);
     shellMsg = N.RegisterWindowMessage("SHELLHOOK");
     RegisterShellHookWindow(me);
     evProc = OnWinEvent;
@@ -460,7 +537,7 @@ static class Shell {
 
   static IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l) {
     if (m == 0x113) {
-      if (!lowered) KeepOnTop(); Tray.Cleanup();
+      if (!lowered) KeepOnTop(); Tray.Cleanup(); ExplorerHook.Update();
       // Windows quietly drops a keyboard hook that was slow to answer (often while a game is running): put it back every 20 s
       if (++timerTicks % 10 == 0) { var old = kbHook; kbHook = SetWindowsHookEx(13, kbProc, Marshal.GetHINSTANCE(typeof(Shell).Module), 0); if (old != IntPtr.Zero) UnhookWindowsHookEx(old); }
       return IntPtr.Zero;
@@ -470,6 +547,10 @@ static class Shell {
       if (code == 0x8006) Live.Attention(l.ToInt64(), true);                  // HSHELL_FLASH: the app wants attention
       else if (code == 4 || code == 0x8004) Live.Attention(l.ToInt64(), false); // activated
       return MinRect(w, l);
+    }
+    if (h == hookTarget && h != IntPtr.Zero) {
+      if (m == 0x8001 && Taskbar.Hidden) StartPresses++; // Windows key or Ctrl+Esc, caught inside Explorer
+      return DefWindowProc(h, m, w, l);
     }
     if (h == band && h != IntPtr.Zero) {
       if (m == 0x400 + 64) Live.SetProgress(w.ToInt64(), -1, l.ToInt64()); // SetProgressValue
