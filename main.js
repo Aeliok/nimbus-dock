@@ -9,7 +9,10 @@ const os = require('os');
 const { spawn, exec, execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 
-if (!app.requestSingleInstanceLock()) app.quit();
+// a second copy (started by the updater, the sign-in task and a click at once) leaves right away, before it starts
+// its own helper and windows and trips over them while closing
+const firstCopy = app.requestSingleInstanceLock();
+if (!firstCopy) app.exit(0);
 app.setAppUserModelId('com.aeliok.nimbus');
 // unexpected errors go to the log, never to an error window in the middle of the screen
 process.on('uncaughtException', (e) => log('error: ' + (e && e.stack || e)));
@@ -96,7 +99,10 @@ const waiting = new Map();
 const helperPath = () => (app.isPackaged ? path.join(process.resourcesPath, 'helper', 'NimbusHelper.exe') : path.join(__dirname, 'helper', 'NimbusHelper.exe'));
 // heartbeat for the helper's watchdog, plus a note in the log whenever the main process was stuck for a while
 let beatAt = Date.now();
-setInterval(() => {
+// the repeating timers stop as soon as Nimbus starts closing: none of them touches a window that is being destroyed
+const loops = [];
+const every = (fn, ms) => loops.push(setInterval(() => { if (!app.isQuitting) fn(); }, ms));
+every(() => {
   const lag = Date.now() - beatAt - 3000; beatAt = Date.now();
   if (lag > 2000) log(`main process was blocked for ${Math.round(lag / 1000)} s`);
   toHelper({ id: 0, cmd: 'ping', args: {} });
@@ -367,7 +373,7 @@ function pollCursor() {
   const overPop = W.pop?.isVisible() && inside(p, W.pop.getBounds(), 6);
   let overAny = false;
   for (const d of docks) {
-    if (!d.win.isVisible()) continue;
+    if (d.win.isDestroyed() || !d.win.isVisible()) continue;
     const ds = displayOf(d).bounds;
     const atBottom = p.y >= ds.y + ds.height - 2 && p.x >= ds.x && p.x < ds.x + ds.width;
     const over = !d.hidden && inside(p, toScreen(d, d.rect), 2);
@@ -489,8 +495,8 @@ function createWindows() {
   screen.on('display-metrics-changed', placeDocks);
   screen.on('display-added', buildDocks);
   screen.on('display-removed', buildDocks);
-  setInterval(pollCursor, 30);
-  setInterval(refreshGlass, 20000); // wallpaper slideshows, Spotlight, changes from other apps
+  every(pollCursor, 30);
+  every(refreshGlass, 20000); // wallpaper slideshows, Spotlight, changes from other apps
 }
 function applyZoom() {
   for (const w of [W.pop, W.toast, ...docks.map((d) => d.win)]) if (w && !w.isDestroyed()) w.webContents.setZoomFactor(zoom());
@@ -894,15 +900,15 @@ function setupUpdates() {
     toast({ id: Date.now(), app: 'Nimbus', title: `Nimbus ${i.version} is ready`, body: 'Restart from Settings → Updates, or it installs the next time Nimbus closes.', time: Date.now() });
   });
   setTimeout(checkUpdates, 15000);
-  setInterval(checkUpdates, 6 * 3600000);
+  every(checkUpdates, 6 * 3600000);
 }
 ipcMain.handle('update:get', () => ({ version: app.getVersion(), ...upd }));
 ipcMain.handle('update:check', () => checkUpdates());
-ipcMain.handle('update:install', () => { app.isQuitting = true; autoUpdater.quitAndInstall(true, true); });
+ipcMain.handle('update:install', () => { if (app.isQuitting) return; app.isQuitting = true; autoUpdater.quitAndInstall(true, true); });
 
 // ---------------------------------------------------------------- startup and shutdown
 app.on('second-instance', () => { for (const d of docks) { d.hover = true; updateDock(d); } });
-app.whenReady().then(() => {
+if (firstCopy) app.whenReady().then(() => {
   loadConfig();
   startHelper();
   createWindows();
@@ -910,6 +916,7 @@ app.whenReady().then(() => {
 });
 app.on('before-quit', () => {
   app.isQuitting = true;
+  for (const t of loops) clearInterval(t);
   // once stdin closes the helper restores the Windows taskbar and banners (even if Nimbus crashes)
   if (helper) { toHelper({ id: 0, cmd: 'appbarRemove', args: {} }); try { helper.stdin.end(); } catch { /* already gone */ } }
 });
