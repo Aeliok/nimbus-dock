@@ -22,7 +22,8 @@ A custom dock that replaces the Windows taskbar.
 - **Themes:** Nimbus (OLED black), Dark glass and Light glass.
 - **Materials:** Solid, Smoked glass and Album art.
 - **Windows integration:**
-  - Windows key and Win+1…9, Win+S/A/N/V;
+  - Windows key and Win+1…9, Win+S/A/N/V; a small hook inside Explorer (`NimbusHook.dll`, source in `helper/NimbusHook.c`) catches the Windows key in games and admin apps too, and leaves Windows' Start alone when Nimbus isn't running;
+  - right-click any app in Start to pin it;
   - tray icons and minimize animation onto dock icons;
   - window previews with Peek, jump-list menus with recent files;
   - virtual desktops, a dock on every monitor, Bluetooth batteries.
