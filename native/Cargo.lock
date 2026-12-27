@@ -88,6 +88,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nimbus"
+version = "0.9.0"
+dependencies = [
+ "base64",
+ "png",
+ "serde_json",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
 name = "nimbus-helper"
 version = "0.1.0"
 dependencies = [
