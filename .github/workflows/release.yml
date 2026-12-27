@@ -1,43 +1,45 @@
-# Publishes a new version: when "version" in package.json changes on main (or manually from Actions → Release → Run),
-# builds the helper and the installer on Windows and uploads them to a GitHub Release. Installed copies update themselves.
+# Publishes a new version: when "version" in native/nimbus/Cargo.toml changes on main (or by hand from Actions, Release, Run workflow),
+# builds Nimbus on Windows and puts it, zipped, in a GitHub Release.
 name: Release
 on:
   push:
     branches: [main]
-    paths: [package.json]
+    paths: [native/nimbus/Cargo.toml]
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - name: Version already published?
         id: ver
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $v = (Get-Content package.json | ConvertFrom-Json).version
+          $v = [regex]::Match((Get-Content native/nimbus/Cargo.toml -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
+          "v=$v" >> $env:GITHUB_OUTPUT
           gh release view "v$v" --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) { "skip=true" >> $env:GITHUB_OUTPUT; Write-Host "v$v already exists: nothing to publish" } else { "skip=false" >> $env:GITHUB_OUTPUT }
           exit 0
-      - uses: actions/setup-node@v4
-        if: steps.ver.outputs.skip != 'true'
-        with:
-          node-version: 20
-      - name: Build the helper and the Explorer hook (Rust)
+      - name: Build
         if: steps.ver.outputs.skip != 'true'
         working-directory: native
         run: cargo build --release --locked
-      - name: Test the helper
+      - name: Test
         if: steps.ver.outputs.skip != 'true'
         working-directory: native
-        run: cargo test -p nimbus-helper --locked
-      - if: steps.ver.outputs.skip != 'true'
-        run: npm install
-      - if: steps.ver.outputs.skip != 'true'
-        run: npx electron-builder --win nsis --publish always
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo test --locked
+      - name: Zip
+        if: steps.ver.outputs.skip != 'true'
+        shell: powershell
+        run: |
+          .\install-rust.ps1 -StageOnly -Dir "$PWD\out\Nimbus"
+          Copy-Item install-rust.ps1, install.cmd out\Nimbus.new
+          Compress-Archive out\Nimbus.new\* out\Nimbus.zip
+      - name: Release
+        if: steps.ver.outputs.skip != 'true'
+        shell: pwsh
+        run: gh release create "v${{ steps.ver.outputs.v }}" out/Nimbus.zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "${{ steps.ver.outputs.v }}" --notes-file native/RELEASE.md
