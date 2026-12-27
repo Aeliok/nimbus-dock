@@ -1,0 +1,13 @@
+[package]
+name = "nimbus-hook"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "NimbusHook"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
