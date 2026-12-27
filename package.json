@@ -1,7 +1,7 @@
 {
   "name": "nimbus-dock",
   "productName": "Nimbus",
-  "version": "0.7.5",
+  "version": "0.8.8",
   "description": "Nimbus",
   "author": "aeliok",
   "main": "main.js",
@@ -21,15 +21,16 @@
     "files": [
       "main.js",
       "preload.js",
+      "main/**/*",
       "renderer/**/*"
     ],
     "extraResources": [
       {
-        "from": "helper/NimbusHelper.exe",
+        "from": "native/target/release/NimbusHelper.exe",
         "to": "helper/NimbusHelper.exe"
       },
       {
-        "from": "helper/NimbusHook.dll",
+        "from": "native/target/release/NimbusHook.dll",
         "to": "helper/NimbusHook.dll"
       }
     ],

@@ -16,7 +16,11 @@ if not exist "%WCS%\winCodeSign-2.6.0\rcedit-x64.exe" (
 )
 
 echo Compiling the helper...
-"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /optimize+ /r:System.Data.dll /r:System.Drawing.dll /out:helper\NimbusHelper.exe helper\NimbusHelper.cs || goto :err
+rem needs Rust (https://rustup.rs); run inside native\, which has the settings it's compiled with
+set "PATH=%PATH%;%USERPROFILE%\.cargo\bin"
+pushd native
+cargo build --release --locked || (popd & goto :err)
+popd
 
 echo Building the installer...
 call npm run dist || goto :err
