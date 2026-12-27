@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["helper", "hook"]
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+panic = "abort"
