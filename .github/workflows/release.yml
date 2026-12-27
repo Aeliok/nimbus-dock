@@ -27,14 +27,14 @@ jobs:
         if: steps.ver.outputs.skip != 'true'
         with:
           node-version: 20
-      - name: Build NimbusHelper.exe
+      - name: Build the helper and the Explorer hook (Rust)
         if: steps.ver.outputs.skip != 'true'
-        shell: pwsh
-        run: |
-          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /nologo /target:exe /optimize+ /r:System.Data.dll /r:System.Drawing.dll /out:helper\NimbusHelper.exe helper\NimbusHelper.cs
-          if ($LASTEXITCODE -ne 0) { Write-Warning "Build failed: using the helper already in the repository"; git checkout -- helper/NimbusHelper.exe }
-          exit 0
+        working-directory: native
+        run: cargo build --release --locked
+      - name: Test the helper
+        if: steps.ver.outputs.skip != 'true'
+        working-directory: native
+        run: cargo test -p nimbus-helper --locked
       - if: steps.ver.outputs.skip != 'true'
         run: npm install
       - if: steps.ver.outputs.skip != 'true'
