@@ -1,6 +1,6 @@
 //! Nimbus's place in the Windows shell: tray host, keyboard hook, minimize animation, reserved band.
 //! One thread owns the windows and hooks; the rest of the helper talks to it through the statics below.
-use crate::{explorer, live, lock, log, taskbar, tray, win};
+use crate::{explorer, live, lock, log, switch, taskbar, tray, win};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::ptr::{null, null_mut};
@@ -172,7 +172,7 @@ unsafe fn on_timer() {
     }
     // Windows quietly drops a keyboard hook that was slow to answer (often while a game is running): put it back every
     // 20 s; in safe mode it's removed
-    let (on, old) = (KBHOOK_ON.load(SeqCst), KB_HOOK.load(SeqCst));
+    let (on, old) = (KBHOOK_ON.load(SeqCst) || switch::ON.load(SeqCst), KB_HOOK.load(SeqCst));
     if !on && old != 0 {
         UnhookWindowsHookEx(old as _);
         KB_HOOK.store(0, SeqCst);
@@ -210,6 +210,7 @@ fn start_fallback(h: HWND) {
 }
 unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _child: i32, _thread: u32, _time: u32) {
     if ev == EVENT_SYSTEM_DESKTOPSWITCH {
+        switch::give_up();
         *lock(&KEYS) = Keys { win_down: false, alone: false }; // keys released over there never reach the keyboard hook
         return;
     }
@@ -288,8 +289,15 @@ fn mask() {
     win::tap(0xE8);
 }
 unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if code >= 0 && taskbar::HIDDEN.load(SeqCst) && on_key(&*(l as *const KBDLLHOOKSTRUCT), w as u32) {
-        return 1;
+    if code >= 0 {
+        let k = &*(l as *const KBDLLHOOKSTRUCT);
+        let down = w as u32 == WM_KEYDOWN || w as u32 == WM_SYSKEYDOWN;
+        if switch::ON.load(SeqCst) && switch::key(k.vkCode, down, k.flags & LLKHF_ALTDOWN != 0) {
+            return 1;
+        }
+        if taskbar::HIDDEN.load(SeqCst) && KBHOOK_ON.load(SeqCst) && on_key(k, w as u32) {
+            return 1;
+        }
     }
     CallNextHookEx(null_mut(), code, w, l)
 }
@@ -372,19 +380,23 @@ unsafe fn min_rect(w: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
-// reserved band at the bottom (like the taskbar): maximized windows stop above the dock
+// reserved band at the bottom (like the taskbar) or at the top: maximized windows stop at the dock
 static APPBAR: AtomicBool = AtomicBool::new(false);
-pub fn appbar(left: i32, right: i32, bottom: i32, height: i32) -> Value {
+pub fn appbar(left: i32, right: i32, edge: i32, height: i32, top: bool) -> Value {
     let mut d = taskbar::bar_data(win::hwnd(SELF.load(SeqCst)));
     d.uCallbackMessage = WM_APP + 77;
     to_explorer(|| unsafe {
         if !APPBAR.swap(true, SeqCst) {
             SHAppBarMessage(ABM_NEW, &mut d);
         }
-        d.uEdge = ABE_BOTTOM;
-        d.rc = RECT { left, top: bottom - height, right, bottom };
+        d.uEdge = if top { ABE_TOP } else { ABE_BOTTOM };
+        d.rc = if top { RECT { left, top: edge, right, bottom: edge + height } } else { RECT { left, top: edge - height, right, bottom: edge } };
         SHAppBarMessage(ABM_QUERYPOS, &mut d);
-        d.rc.top = d.rc.bottom - height;
+        if top {
+            d.rc.bottom = d.rc.top + height;
+        } else {
+            d.rc.top = d.rc.bottom - height;
+        }
         SHAppBarMessage(ABM_SETPOS, &mut d);
     });
     json!({ "top": d.rc.top, "bottom": d.rc.bottom })

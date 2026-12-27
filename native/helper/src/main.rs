@@ -13,6 +13,7 @@ mod live;
 mod media;
 mod quiet;
 mod shell;
+mod switch;
 mod sys;
 mod taskbar;
 mod tray;
@@ -107,7 +108,7 @@ impl Args<'_> {
 }
 
 // lanes (see main): window and keyboard actions that don't touch shared COM objects, and jobs that can take seconds
-const FAST: &[&str] = &["clickwatch", "osd", "meter", "winsnap", "dockzone", "minrects", "keys", "winact", "winclose", "focus", "refocus", "hotkeys", "peek", "trayclick", "desktopnew", "safe", "fly"];
+const FAST: &[&str] = &["clickwatch", "osd", "meter", "winsnap", "dockzone", "minrects", "keys", "winact", "winclose", "focus", "refocus", "hotkeys", "peek", "trayclick", "desktopnew", "safe", "fly", "switch", "switched"];
 const SLOW: &[&str] = &["startapps", "findfiles", "assoc", "icon", "notifs", "btbattery", "emptybin", "wallget", "wallset", "stats"];
 
 fn run(msg: Value) {
@@ -118,7 +119,15 @@ fn run(msg: Value) {
     put(Line::Out(reply.to_string()));
 }
 
+/// started with --beside: a second helper next to the one in use, for trying things out. It looks and answers, and never takes
+/// Windows' tray, keys, taskbar or banners from the other one
+static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const NOT_BESIDE: &[&str] = &["init", "taskbar", "sleep", "sessionend", "appbar", "appbarRemove", "osd", "minrects", "hotkeys", "safe", "fly", "banners", "switch", "switched"];
+
 fn dispatch(cmd: &str, a: &Args) -> Res<Value> {
+    if BESIDE.load(SeqCst) && NOT_BESIDE.contains(&cmd) {
+        return Ok(Value::Null);
+    }
     let done = Ok(Value::Bool(true));
     match cmd {
         "init" => {
@@ -133,13 +142,13 @@ fn dispatch(cmd: &str, a: &Args) -> Res<Value> {
         }
         "sleep" => { sys::sleep(); done }
         "sessionend" => { taskbar::SESSION_ENDING.store(true, SeqCst); done }
-        "appbar" => Ok(shell::appbar(a.i("left"), a.i("right"), a.i("bottom"), a.i("height"))),
+        "appbar" => Ok(shell::appbar(a.i("left"), a.i("right"), a.i("edge"), a.i("height"), a.b("top"))),
         "appbarRemove" => { shell::appbar_remove(); done }
         "clickwatch" => { watch::CLICKS.store(a.b("on"), SeqCst); done }
         "osd" => { live::OSD.store(a.b("on"), SeqCst); done }
         "meter" => { live::METER.store(a.b("on"), SeqCst); done }
         "winsnap" => { live::snap(a.l("hwnd"), &a.s("where")); done }
-        "dockzone" => { *lock(&watch::ZONE) = Some([a.i("top"), a.i("left"), a.i("right")]); done }
+        "dockzone" => { *lock(&watch::ZONE) = Some(([a.i("edge"), a.i("left"), a.i("right")], a.b("top"))); done }
         "minrects" => { shell::set_min_rects(&a.arr("hw"), &a.arr("r"), &a.arr("d")); done }
         "keys" => { win::keys(&a.arr("vks").iter().map(|&x| x as u8).collect::<Vec<_>>()); done }
         "winact" => {
@@ -158,6 +167,12 @@ fn dispatch(cmd: &str, a: &Args) -> Res<Value> {
         "focus" => { win::force_foreground(a.l("hwnd")); done }
         "refocus" => { win::refocus(); done }
         "hotkeys" => { shell::HOTKEYS_ON.store(a.b("on"), SeqCst); done }
+        "switch" => {
+            switch::ON.store(a.b("on"), SeqCst);
+            if !a.b("on") { switch::done() }
+            done
+        }
+        "switched" => { switch::done(); done }
         // applied by the shell thread within 2 s
         "safe" => { shell::KBHOOK_ON.store(a.b("kb"), SeqCst); explorer::ENABLED.store(a.b("explorer"), SeqCst); done }
         "fly" => { fly::set(a.b("on")); done }
@@ -215,8 +230,13 @@ fn main() {
     }
     start_output();
     com::init_mta(); // threads that don't ask for anything else share this apartment
-    shell::start();
-    fly::start();
+    let beside = args.get(1).is_some_and(|a| a == "--beside");
+    BESIDE.store(beside, SeqCst);
+    if !beside {
+        shell::start();
+        switch::start();
+        fly::start();
+    }
     watch::start();
     media::start();
     // three lanes, each in order: what the user is waiting for right now (switching windows, keys) never queues behind
@@ -240,6 +260,9 @@ fn main() {
         }
         let lane = if FAST.contains(&cmd.as_str()) { &fast } else if SLOW.contains(&cmd.as_str()) { &slow } else { &main };
         lane.post(move || run(msg));
+    }
+    if beside {
+        std::process::exit(0);
     }
     // Nimbus closed (even after a crash): everything goes back to how it was
     fly::set(false);

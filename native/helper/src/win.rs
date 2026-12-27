@@ -230,10 +230,31 @@ pub fn keys(ks: &[u8]) {
         }
     }
 }
+/// what comes and goes over the apps: Alt+Tab, Task View, and Windows' own Start, search and side panels
+fn passing(class: &str) -> bool {
+    matches!(class, "XamlExplorerHostIslandWindow" | "MultitaskingViewFrame" | "TaskSwitcherWnd" | "ForegroundStaging" | "Windows.UI.Core.CoreWindow")
+}
+/// the app in front; while Nimbus or something passing has the focus, still the one from before
+fn front() -> HWND {
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let h = unsafe { GetForegroundWindow() };
+    if !h.is_null() && !ours(h) && !passing(&class_of(h)) {
+        LAST.store(h as i64, SeqCst);
+    }
+    hwnd(LAST.load(SeqCst))
+}
+/// as it is seen, without the invisible border that reaches a few pixels into what is beside it
+fn seen(h: HWND) -> RECT {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { DwmGetWindowAttribute(h, 9, &mut r as *mut _ as *mut _, 16) } == 0 { r } else { rect_of(h) }
+}
+fn reaches(r: &RECT, [edge, left, right]: [i32; 3], top: bool) -> bool {
+    (if top { r.top < edge - 2 && r.bottom > edge } else { r.bottom > edge + 2 && r.top < edge }) && r.right > left && r.left < right
+}
 pub fn fullscreen() -> bool {
     unsafe {
-        let h = GetForegroundWindow();
-        if h.is_null() || ours(h) || IsZoomed(h) != 0 || IsWindowVisible(h) == 0 {
+        let h = front();
+        if h.is_null() || IsIconic(h) != 0 || IsZoomed(h) != 0 || IsWindowVisible(h) == 0 {
             return false;
         }
         if GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0 || is_shell_class(h) {
@@ -243,15 +264,36 @@ pub fn fullscreen() -> bool {
         monitor_of(h).is_some_and(|m| r.left <= m.rcMonitor.left && r.top <= m.rcMonitor.top && r.right >= m.rcMonitor.right && r.bottom >= m.rcMonitor.bottom)
     }
 }
-/// any foreground app window reaching down into the dock area (the desktop and the shell don't count)
-pub fn covers(zone: Option<[i32; 3]>) -> bool {
-    let Some([top, left, right]) = zone else { return false };
-    unsafe {
-        let h = GetForegroundWindow();
-        if h.is_null() || ours(h) || IsWindowVisible(h) == 0 || IsIconic(h) != 0 || is_shell_class(h) {
+/// the app in front reaches into the dock area, with its window or with the one its dialog belongs to (the desktop and the shell don't count)
+pub fn covers(zone: Option<([i32; 3], bool)>) -> bool {
+    let Some((area, top)) = zone else { return false };
+    let mut h = front();
+    for _ in 0..8 {
+        if h.is_null() || is_shell_class(h) {
             return false;
         }
-        let r = rect_of(h);
-        r.bottom > top + 2 && r.top < top && r.right > left && r.left < right
+        if unsafe { IsWindowVisible(h) != 0 && IsIconic(h) == 0 } && reaches(&seen(h), area, top) {
+            return true;
+        }
+        h = unsafe { GetWindow(h, GW_OWNER) };
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_what_really_reaches_the_dock_counts() {
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let bottom = [2060, 0, 3840];
+        assert!(reaches(&r(0, 0, 3840, 2160), bottom, false)); // maximized
+        assert!(!reaches(&r(0, 0, 3840, 2060), bottom, false)); // ends where the dock begins
+        assert!(!reaches(&r(3840, 0, 5760, 2160), bottom, false)); // on the monitor beside it
+        assert!(!reaches(&r(100, 2100, 900, 2160), bottom, false)); // wholly within the strip, as a tip is
+        let top = [46, 0, 3840];
+        assert!(reaches(&r(0, 0, 1920, 1000), top, true));
+        assert!(!reaches(&r(0, 46, 1920, 1000), top, true));
+        assert!(passing("XamlExplorerHostIslandWindow") && !passing("ApplicationFrameWindow"));
     }
 }

@@ -85,7 +85,7 @@ fn at_next_start(auto_hide: bool) {
             let new = if auto_hide { b[8] | 1 } else { b[8] & !1 };
             if new != b[8] {
                 b[8] = new;
-                let _ = k.set_raw_value(&name, &RegValue { bytes: b.into(), vtype: REG_BINARY });
+                let _ = k.set_raw_value(&name, &RegValue { bytes: b, vtype: REG_BINARY });
             }
         }
     }

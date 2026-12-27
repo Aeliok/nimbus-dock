@@ -12,8 +12,8 @@ use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority,
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-/// the dock's strip: top, left, right
-pub static ZONE: Mutex<Option<[i32; 3]>> = Mutex::new(None);
+/// the dock's strip: its inner edge, left, right, and whether it is at the top of the screen
+pub static ZONE: Mutex<Option<([i32; 3], bool)>> = Mutex::new(None);
 /// report mouse presses (a panel is open, or the cursor is over the dock)
 pub static CLICKS: AtomicBool = AtomicBool::new(false);
 

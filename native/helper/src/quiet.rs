@@ -90,7 +90,7 @@ pub fn night() -> Res<bool> {
 pub fn set_night(on: bool) -> Res<()> {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_secs();
     let bytes = night_record(on, secs);
-    night_key(KEY_READ | KEY_SET_VALUE)?.set_raw_value("Data", &RegValue { bytes: bytes.into(), vtype: REG_BINARY }).map_err(err)
+    night_key(KEY_READ | KEY_SET_VALUE)?.set_raw_value("Data", &RegValue { bytes, vtype: REG_BINARY }).map_err(err)
 }
 
 #[cfg(test)]
