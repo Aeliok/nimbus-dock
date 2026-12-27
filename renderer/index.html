@@ -9,7 +9,8 @@
 <body>
 <div id="island"><div class="isl-in"></div></div>
 <div id="shell" data-mode="bar">
-  <div class="bg"><div class="art-tint"></div></div>
+  <div class="bg"></div>
+  <div class="shape">
 
   <!-- Floating: dock with apps -->
   <div class="face" id="dock">
@@ -20,7 +21,6 @@
       <div id="stacks" hidden></div>
       <div class="sep"></div>
       <div id="desks"></div>
-      <button class="dbtn" id="panelBtn"></button>
       <button class="dbtn wide" id="quickBtn"></button>
       <button class="dbtn" id="notifBtn"></button>
       <button class="dclock" id="dockClock"><b></b><span></span></button>
@@ -43,10 +43,7 @@
     <div class="panel-inner">
       <header>
         <nav class="tabs" id="tabsLeft"></nav>
-        <div class="hcenter">
-          <div class="hclock"><b id="hTime"></b><span id="hDate"></span></div>
-          <div class="seg small" id="calSeg"><button data-sub="cal">Calendar</button><button data-sub="rem">Reminders</button></div>
-        </div>
+        <div class="hclock"><b id="hTime"></b><span id="hDate"></span></div>
         <nav class="tabs" id="tabsRight"></nav>
       </header>
       <div id="body"></div>
@@ -60,9 +57,22 @@
       </div>
     </div>
   </div>
+  </div>
 </div>
 <script src="common.js"></script>
+<script src="start-cats.js"></script>
 <script src="app.js"></script>
+<script src="dock.js"></script>
+<script src="media.js"></script>
+<script src="system.js"></script>
+<script src="calendar.js"></script>
+<script src="weather.js"></script>
+<script src="walls.js"></script>
+<script src="settings.js"></script>
+<script src="start.js"></script>
+<script src="notifs.js"></script>
+<script src="clips.js"></script>
 <script src="live.js"></script>
+<script src="boot.js"></script>
 </body>
 </html>
