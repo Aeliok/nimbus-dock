@@ -15,6 +15,8 @@ use windows_sys::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN};
 use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+use windows_sys::Win32::Graphics::Gdi::SetWindowRgn;
+use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_SETSTATE, APPBARDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[panic_handler]
@@ -77,6 +79,57 @@ unsafe fn owned(cls: PCWSTR) -> HWND {
     }
 }
 
+/// Nimbus hid the taskbar and is gone, helper and all, without putting it back (ended by force, or by an antivirus): after
+/// 20 seconds it is shown again, with the setting it had
+unsafe extern "system" fn look_after(h: HWND, _: u32, _: usize, _: u32) {
+    static ALONE: AtomicIsize = AtomicIsize::new(0);
+    let hid = GetPropW(h, w!("NimbusHid")) as usize;
+    if hid == 0 || !FindWindowW(w!("NimbusHookTarget"), null()).is_null() {
+        ALONE.store(0, SeqCst);
+        return;
+    }
+    if ALONE.fetch_add(1, SeqCst) < 3 {
+        return;
+    }
+    ALONE.store(0, SeqCst);
+    RemovePropW(h, w!("NimbusHid"));
+    let mut d: APPBARDATA = core::mem::zeroed();
+    d.cbSize = core::mem::size_of::<APPBARDATA>() as u32;
+    d.hWnd = h;
+    d.lParam = (hid - 1) as isize;
+    SHAppBarMessage(ABM_SETSTATE, &mut d);
+    show(h);
+    let mut s: HWND = null_mut();
+    loop {
+        s = FindWindowExW(null_mut(), s, w!("Shell_SecondaryTrayWnd"), null());
+        if s.is_null() {
+            return;
+        }
+        show(s);
+    }
+}
+unsafe fn show(h: HWND) {
+    SetWindowRgn(h, null_mut(), 1);
+    ShowWindow(h, SW_SHOW);
+}
+/// stays loaded as long as Explorer runs: a window or a timer must never call into an unloaded procedure
+unsafe fn pin() {
+    if !PINNED.swap(true, SeqCst) {
+        let mut me = null_mut();
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, pin as *const () as PCWSTR, &mut me);
+    }
+}
+/// one timer per taskbar, whatever versions of Nimbus have been here since Explorer started
+unsafe fn watch() {
+    let h = owned(w!("Shell_TrayWnd"));
+    if !h.is_null() && GetPropW(h, w!("NimbusWatch")).is_null() {
+        pin();
+        if SetTimer(h, 0x4E49_4D42, 5000, Some(look_after)) != 0 {
+            SetPropW(h, w!("NimbusWatch"), 1 as *mut c_void);
+        }
+    }
+}
+
 /// sent commands go through the window procedure: subclass once per window (a newer Nimbus finds the mark and skips it)
 unsafe fn subclass(cls: PCWSTR, new: WndProc, orig: &AtomicIsize) -> bool {
     let h = owned(cls);
@@ -86,11 +139,7 @@ unsafe fn subclass(cls: PCWSTR, new: WndProc, orig: &AtomicIsize) -> bool {
     if !GetPropW(h, w!("NimbusHooked")).is_null() {
         return true;
     }
-    // stay loaded as long as Explorer runs: the window must never call into an unloaded procedure
-    if !PINNED.swap(true, SeqCst) {
-        let mut me = null_mut();
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, subclass as *const () as PCWSTR, &mut me);
-    }
+    pin();
     SetPropW(h, w!("NimbusHooked"), 1 as *mut c_void);
     // known before it's replaced: a message can't arrive in between without its original procedure
     orig.store(GetWindowLongPtrW(h, GWLP_WNDPROC), SeqCst);
@@ -103,6 +152,7 @@ pub unsafe extern "system" fn GetMsgProc(code: i32, w: WPARAM, l: LPARAM) -> LRE
     if code >= 0 {
         if !DONE_TRAY.load(SeqCst) && subclass(w!("Shell_TrayWnd"), tray_proc, &ORIG_TRAY) {
             DONE_TRAY.store(true, SeqCst);
+            watch();
         }
         if !DONE_DESK.load(SeqCst) && subclass(w!("Progman"), desk_proc, &ORIG_DESK) {
             DONE_DESK.store(true, SeqCst);
