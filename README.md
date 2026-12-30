@@ -14,12 +14,14 @@ A dock that replaces the Windows taskbar. Written in Rust, drawn with Direct2D, 
   - Home with the player in the middle (and a big one with synced lyrics), Controls, System (CPU, GPU, RAM, disk, network);
   - Calendar with reminders and Google or Outlook calendars, Weather, Wallpapers;
   - Clipboard and emoji, Notifications, Power, Settings.
-- **Dynamic Island:** volume (replaces the Windows pop-up), timer, progress of an app, upcoming events, Bluetooth devices, new tracks. It grows out of the bar, the dock or the notch.
+- **Dynamic Island:** volume (replaces the Windows pop-up, over games too), timer, progress of an app, upcoming events, Bluetooth devices. It grows out of the bar, the dock or the notch, and goes back into it like a drop.
 - **Alt+Tab** in the style of Nimbus, with live windows.
-- **Music in the dock:** cover, progress and time left; a click opens a small player.
+- **Music in the dock:** while something plays, the song stands in the bar over its blurred cover; resting on it brings the keys, a click the whole player.
+- **At a glance:** weather, processor, memory, volume and the title of the window in front, each one if you want it. Every button opens an island with what it is about, and from there the whole section.
+- **Notifications** with their buttons and a line to reply in; microphone and camera shown while an app uses them.
 - **Dock icons:** a thin line for open apps, unread badges, progress; windows that fly into their icon when minimized; previews with Peek, jump lists with recent files.
 - **Stacks:** folders in the dock. One click shows the latest files; drag them out into any app, or drop files on a Stack to copy them there.
-- **Look:** Nimbus (OLED black), Dark glass and Light glass; default, rounded or square corners; themed, glyph, outline or original icons.
+- **Look:** black, white, or glass with three kinds of blur; default, rounded or square corners; themed, glyph, outline or original icons.
 - **Colours:** taken from the wallpaper, or two tones of a colour you pick. HDR when Windows has it on.
 - **Wallpapers:** a tab for your folder, `.jxr` included, and a transition that starts from the outlines of the new picture.
 - **Windows integration:** Windows key, Win+1…9, Win+S/A/N/V (a small hook inside Explorer, `native/hook`, catches the Windows key in games too), tray icons, virtual desktops, a dock on every monitor, Bluetooth batteries, volume of each app.
@@ -39,7 +41,9 @@ A dock that replaces the Windows taskbar. Written in Rust, drawn with Direct2D, 
 ## Install
 Windows 11, 64 bit. Download `Nimbus.zip` from the latest [Release](https://github.com/Aeliok/nimbus-dock/releases/latest), extract it and double click `install.cmd`. No administrator rights needed. The program isn't signed, so Windows may ask before running it.
 
-It installs in `%LOCALAPPDATA%\Programs\Nimbus`, keeps its settings in `%APPDATA%\Nimbus`, and is removed from Windows' Installed apps. When a new version is out Nimbus tells you and opens its page.
+It installs in `%LOCALAPPDATA%\Programs\Nimbus`, keeps its settings in `%APPDATA%\Nimbus`, and is removed from Windows' Installed apps. When a new version is out Nimbus tells you, and installs it if you say so (Settings, System).
+
+If Nimbus ever stops working it starts again by itself; if it can't, the Windows taskbar comes back.
 
 Coming from 0.7.5 or older: quit it and uninstall it first, it doesn't update to this one by itself.
 
@@ -65,5 +69,8 @@ Change `version` in `native/nimbus/Cargo.toml` and the notes in `native/RELEASE.
 - `native/helper`: Windows integration (taskbar, tray, keys, media, audio, notifications, virtual desktops)
 - `native/hook`: the small DLL inside Explorer
 - `install-rust.ps1`, `uninstall-rust.ps1`: what `install.cmd` and Windows' uninstall run
+
+## Credits
+Most of the icons are from [Circum Icons](https://github.com/Klarr-Agency/Circum-Icons), under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/): they are in `native/nimbus/src/icons_circum.rs`.
 
 Author: aeliok
