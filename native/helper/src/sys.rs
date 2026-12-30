@@ -1,5 +1,5 @@
 //! The rest of the system: watchdog, statistics, theme, wallpaper, notifications, banners, virtual desktops, devices
-use crate::{lock, log, win, Res};
+use crate::{apps, lock, log, win, Res};
 use serde_json::{json, Map, Value};
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
@@ -35,8 +35,48 @@ static RESTART: Mutex<Option<String>> = Mutex::new(None);
 pub fn ping() {
     *lock(&LAST_PING) = Some(SystemTime::now());
 }
+/// Nimbus, to learn how it ended
+static NIMBUS: Mutex<Option<(isize, String)>> = Mutex::new(None);
+pub fn nimbus_is(pid: u32, exe: String) {
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+    if !h.is_null() {
+        *lock(&NIMBUS) = Some((h as isize, exe));
+    }
+}
+/// closed by a fault of its own: not by the user, by Task Manager (1), by the installer (-1) or with the session
+fn is_crash(code: u32) -> bool {
+    code >= 0xC000_0000 && code != 0xC000_013A && code != u32::MAX
+}
+fn crashed() -> Option<String> {
+    let (h, exe) = lock(&NIMBUS).take()?;
+    let mut code = 0;
+    let known = unsafe { WaitForSingleObject(h as _, 5000) == WAIT_OBJECT_0 && GetExitCodeProcess(h as _, &mut code) != 0 };
+    (known && is_crash(code) && !crate::taskbar::SESSION_ENDING.load(SeqCst)).then_some(exe)
+}
+/// three times in five minutes are enough: then it isn't going to work, and the PC is better off without it
+fn once_more(before: &str, now: u64) -> Option<String> {
+    let near: Vec<&str> = before.split(',').filter(|t| t.parse::<u64>().is_ok_and(|t| now.saturating_sub(t) < 300)).collect();
+    (near.len() < 3).then(|| near.into_iter().map(String::from).chain([now.to_string()]).collect::<Vec<_>>().join(","))
+}
 pub fn watchdog_relaunch() {
-    let Some(exe) = lock(&RESTART).take() else { return };
+    let mut exe = lock(&RESTART).take();
+    if exe.is_none() {
+        exe = crashed();
+        if exe.is_some() {
+            let Ok((k, _)) = hkcu().create_subkey("Software\\Nimbus") else { return };
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            match once_more(&k.get_value::<String, _>("Crashes").unwrap_or_default(), now) {
+                Some(l) => drop(k.set_value("Crashes", &l)),
+                None => {
+                    let _ = k.delete_value("Crashes");
+                    let say = "Nimbus stopped working several times in a row, so it wasn't started again. The Windows taskbar is back.\n\nYou can open Nimbus from Start to try again. What went wrong is in %APPDATA%\\Nimbus\\nimbus.log.";
+                    unsafe { MessageBoxW(null_mut(), win::wide(say).as_ptr(), win::wide("Nimbus").as_ptr(), MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST) };
+                    return;
+                }
+            }
+        }
+    }
+    let Some(exe) = exe else { return };
     std::thread::sleep(Duration::from_millis(1500));
     if let Err(e) = std::process::Command::new(exe).arg("--restarted").spawn() {
         log(format!("watchdog: {e}"));
@@ -100,6 +140,23 @@ pub fn watchdog_start(pid: u32, exe: String) {
     });
 }
 
+#[cfg(test)]
+mod starting_again {
+    use super::*;
+    #[test]
+    fn after_a_crash_but_not_for_ever() {
+        assert!(is_crash(0xC0000409) && is_crash(0xC0000005));
+        assert!(![0, 1, u32::MAX, 0x40010004, 0xC000013A].into_iter().any(is_crash));
+        let mut l = String::new();
+        for t in [1000, 1010, 1020] {
+            l = once_more(&l, t).expect("not three yet");
+        }
+        assert_eq!((l.as_str(), once_more(&l, 1030)), ("1000,1010,1020", None));
+        assert_eq!(once_more(&l, 1305).as_deref(), Some("1010,1020,1305"));
+        assert_eq!(once_more("nonsense,,", 5).as_deref(), Some("5"));
+    }
+}
+
 // ---------------------------------------------------------------- Windows light/dark theme, wallpaper
 const THEME: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 pub fn dark() -> bool {
@@ -122,22 +179,37 @@ pub fn set_wallpaper(path: &str) {
     unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, win::wide(path).as_ptr() as _, 3) };
 }
 
+/// Windows wants this right turned on in the process that asks
+unsafe fn may_turn_off() {
+    use windows_sys::Win32::Security::*;
+    let mut token = null_mut();
+    if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) != 0 {
+        let mut p: TOKEN_PRIVILEGES = std::mem::zeroed();
+        p.PrivilegeCount = 1;
+        p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        if LookupPrivilegeValueW(null(), win::wide("SeShutdownPrivilege").as_ptr(), &mut p.Privileges[0].Luid) != 0 {
+            AdjustTokenPrivileges(token, 0, &p, 0, null_mut(), null_mut());
+        }
+        CloseHandle(token);
+    }
+}
+/// installs the updates that wait, then turns off or restarts
+pub fn update_and(restart: bool) -> Res<()> {
+    use windows_sys::Win32::System::Shutdown::*;
+    let how = SHUTDOWN_INSTALL_UPDATES | if restart { SHUTDOWN_RESTART } else { SHUTDOWN_POWEROFF };
+    let r = unsafe {
+        may_turn_off();
+        InitiateShutdownW(null(), null(), 0, how, SHTDN_REASON_MAJOR_OPERATINGSYSTEM | SHTDN_REASON_MINOR_UPGRADE | SHTDN_REASON_FLAG_PLANNED)
+    };
+    if r == 0 { Ok(()) } else { Err(format!("Windows refused ({r})")) }
+}
+
 /// suspends the PC. On its own thread: the call only comes back when the PC wakes up
 pub fn sleep() {
-    use windows_sys::Win32::{Security::*, System::Power::SetSuspendState};
+    use windows_sys::Win32::System::Power::SetSuspendState;
     std::thread::spawn(|| unsafe {
         std::thread::sleep(Duration::from_millis(400)); // the panel closes first
-        // Windows wants this right turned on in the process that asks
-        let mut token = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) != 0 {
-            let mut p: TOKEN_PRIVILEGES = std::mem::zeroed();
-            p.PrivilegeCount = 1;
-            p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-            if LookupPrivilegeValueW(null(), win::wide("SeShutdownPrivilege").as_ptr(), &mut p.Privileges[0].Luid) != 0 {
-                AdjustTokenPrivileges(token, 0, &p, 0, null_mut(), null_mut());
-            }
-            CloseHandle(token);
-        }
+        may_turn_off();
         if SetSuspendState(0, 0, 0) == 0 {
             log(format!("sleep: Windows refused ({})", GetLastError()));
         }
@@ -372,7 +444,11 @@ fn banners_apply() {
         return;
     }
     let (Ok(root), Ok((saved, _))) = (hkcu().open_subkey(BANNERS), hkcu().create_subkey(BANNERS_SAVED)) else { return };
+    let left = apps::left_to_windows();
     for name in root.enum_keys().flatten() {
+        if left.contains(&name) {
+            continue;
+        }
         let Ok(k) = root.open_subkey_with_flags(&name, KEY_READ | KEY_SET_VALUE) else { continue };
         let cur = k.get_value::<u32, _>("ShowBanner").ok();
         if cur == Some(0) {
@@ -385,11 +461,23 @@ fn banners_apply() {
         let _ = k.set_value("ShowBanner", &0u32);
     }
 }
+/// apps just left to Windows have their banners back
+pub fn banners_left() {
+    let _on = lock(&BANNERS_ON);
+    let left = apps::left_to_windows();
+    if let Ok(saved) = hkcu().open_subkey_with_flags(BANNERS_SAVED, KEY_READ | KEY_SET_VALUE) {
+        give_back(&saved, |n| left.iter().any(|l| l == n));
+    }
+}
 pub fn banners_restore() {
     let mut on = lock(&BANNERS_ON);
     *on = false;
     let Ok(saved) = hkcu().open_subkey_with_flags(BANNERS_SAVED, KEY_READ | KEY_SET_VALUE) else { return };
-    for name in saved.enum_values().flatten().map(|v| v.0).collect::<Vec<_>>() {
+    give_back(&saved, |_| true);
+}
+/// the banners of some apps as they were
+fn give_back(saved: &RegKey, which: impl Fn(&str) -> bool) {
+    for name in saved.enum_values().flatten().map(|v| v.0).filter(|n| which(n)).collect::<Vec<_>>() {
         let put_back = || -> std::io::Result<()> {
             let was: u32 = saved.get_value(&name)?;
             match hkcu().open_subkey_with_flags(format!("{BANNERS}\\{name}"), KEY_READ | KEY_SET_VALUE) {

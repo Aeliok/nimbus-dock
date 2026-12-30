@@ -129,6 +129,12 @@ pub fn set_brightness(v: i64) -> Res<()> {
     Ok(())
 }
 
+/// updates of Windows that are ready and wait for the PC to turn off or restart
+pub fn updates_waiting() -> bool {
+    use windows::Win32::System::UpdateAgent::{ISystemInformation, SystemInformation};
+    unsafe { CoCreateInstance::<_, ISystemInformation>(&SystemInformation, None, CLSCTX_INPROC_SERVER).and_then(|i| i.RebootRequired()) }.is_ok_and(|b| b.as_bool())
+}
+
 /// files and folders from the Windows Search index (fast, like Start menu search)
 pub fn find_files(q: &str) -> Value {
     let q = q.replace('\'', "''").replace('"', "");

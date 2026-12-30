@@ -4,6 +4,7 @@
 //! When Nimbus exits (stdin closed) it always restores the Windows taskbar and notification banners.
 #![windows_subsystem = "windows"]
 
+mod apps;
 mod audio;
 mod com;
 mod explorer;
@@ -102,6 +103,9 @@ impl Args<'_> {
     pub fn f(&self, k: &str) -> f64 {
         self.0[k].as_f64().unwrap_or(0.0)
     }
+    pub fn pairs(&self, k: &str) -> Vec<(String, String)> {
+        self.0[k].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect()).unwrap_or_default()
+    }
     pub fn arr(&self, k: &str) -> Vec<i64> {
         self.0[k].as_array().map(|a| a.iter().map(to_i64).collect()).unwrap_or_default()
     }
@@ -109,7 +113,7 @@ impl Args<'_> {
 
 // lanes (see main): window and keyboard actions that don't touch shared COM objects, and jobs that can take seconds
 const FAST: &[&str] = &["clickwatch", "osd", "meter", "winsnap", "dockzone", "minrects", "keys", "winact", "winclose", "focus", "refocus", "hotkeys", "peek", "trayclick", "desktopnew", "safe", "fly", "switch", "switched"];
-const SLOW: &[&str] = &["startapps", "findfiles", "assoc", "icon", "notifs", "btbattery", "emptybin", "wallget", "wallset", "stats"];
+const SLOW: &[&str] = &["startapps", "findfiles", "assoc", "icon", "notifs", "learn", "answers", "tasks", "runtask", "updates", "btdevices", "btconnect", "btbattery", "emptybin", "wallget", "wallset", "stats"];
 
 fn run(msg: Value) {
     let reply = match dispatch(msg["cmd"].as_str().unwrap_or(""), &Args(&msg["args"])) {
@@ -122,7 +126,7 @@ fn run(msg: Value) {
 /// started with --beside: a second helper next to the one in use, for trying things out. It looks and answers, and never takes
 /// Windows' tray, keys, taskbar or banners from the other one
 static BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-const NOT_BESIDE: &[&str] = &["init", "taskbar", "sleep", "sessionend", "appbar", "appbarRemove", "osd", "minrects", "hotkeys", "safe", "fly", "banners", "switch", "switched"];
+const NOT_BESIDE: &[&str] = &["init", "taskbar", "sleep", "sessionend", "appbar", "appbarRemove", "osd", "minrects", "hotkeys", "safe", "fly", "banners", "learn", "switch", "switched"];
 
 fn dispatch(cmd: &str, a: &Args) -> Res<Value> {
     if BESIDE.load(SeqCst) && NOT_BESIDE.contains(&cmd) {
@@ -141,7 +145,7 @@ fn dispatch(cmd: &str, a: &Args) -> Res<Value> {
             Ok(json!(taskbar::report()))
         }
         "sleep" => { sys::sleep(); done }
-        "sessionend" => { taskbar::SESSION_ENDING.store(true, SeqCst); done }
+        "sessionend" => { taskbar::SESSION_ENDING.store(a.b("on"), SeqCst); done }
         "appbar" => Ok(shell::appbar(a.i("left"), a.i("right"), a.i("edge"), a.i("height"), a.b("top"))),
         "appbarRemove" => { shell::appbar_remove(); done }
         "clickwatch" => { watch::CLICKS.store(a.b("on"), SeqCst); done }
@@ -210,6 +214,18 @@ fn dispatch(cmd: &str, a: &Args) -> Res<Value> {
         "nightget" => quiet::night().map(Value::Bool),
         "nightset" => { quiet::set_night(a.b("on"))?; quiet::night().map(Value::Bool) }
         "notifs" => Ok(sys::notifs(60)),
+        // is Windows showing this one by itself?
+        "learn" => { let left = apps::learn(&a.s("app"), &a.s("xml")); sys::banners_left(); Ok(json!({ "left": left, "answers": apps::can_answer(&a.s("app")) })) }
+        "answers" => Ok(json!(apps::can_answer(&a.s("app")))),
+        "answer" => { apps::answer(a.s("app"), a.s("args"), a.pairs("typed"))?; done }
+        "tasks" => Ok(apps::tasks(&a.s("path"), &a.s("exe"), a.l("hwnd"))),
+        "runtask" => { apps::run_task(&a.s("path"), &a.s("args"), &a.s("dir"))?; done }
+        "micmute" => { audio::mute_mic(a.b("m"))?; event("listening", apps::listening()); done }
+        "micget" => Ok(audio::mic_muted().map_or(Value::Null, |m| json!(m))),
+        "btdevices" => audio::bt_devices(),
+        "btconnect" => { audio::bt_connect(&a.s("name"), a.b("on"))?; done }
+        "updates" => Ok(json!(com::updates_waiting())),
+        "updateand" => { sys::update_and(a.b("restart"))?; done }
         "banners" => { if a.b("off") { sys::banners_off() } else { sys::banners_restore() } done }
         _ => Err(format!("unknown command: {cmd}")),
     }
@@ -256,7 +272,15 @@ fn main() {
         let cmd = msg["cmd"].as_str().unwrap_or("").to_string();
         if cmd == "ping" {
             sys::ping(); // answered here, never queued behind other commands
+            // only if the windows are still being watched: that is what the dock can't do without
+            if watch::ALIVE.swap(false, SeqCst) {
+                event("pong", Value::Null);
+            }
             continue;
+        }
+        if cmd == "init" && !beside {
+            let a = Args(&msg["args"]);
+            sys::nimbus_is(a.l("pid") as u32, a.s("exe")); // at once: it may not live until its turn comes
         }
         let lane = if FAST.contains(&cmd.as_str()) { &fast } else if SLOW.contains(&cmd.as_str()) { &slow } else { &main };
         lane.post(move || run(msg));

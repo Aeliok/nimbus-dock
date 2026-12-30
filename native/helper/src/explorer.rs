@@ -59,6 +59,70 @@ fn load() -> Res<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{HANDLE, HWND, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+    #[link(name = "user32", kind = "raw-dylib")]
+    extern "system" {
+        fn CreateDesktopW(name: *const u16, device: *const u16, mode: *const u8, flags: u32, access: u32, security: *const u8) -> HANDLE;
+        fn SetThreadDesktop(desktop: HANDLE) -> i32;
+        fn GetWindowRgnBox(h: HWND, r: *mut RECT) -> i32;
+    }
+    /// on a desktop of its own, with a made-up taskbar: the real Explorer has no part in it. NIMBUS_HOOK: the DLL to try
+    #[test]
+    #[ignore]
+    fn the_taskbar_comes_back_by_itself() {
+        let dll = std::env::var("NIMBUS_HOOK").expect("NIMBUS_HOOK");
+        let t = std::thread::spawn(move || unsafe {
+            let desk = CreateDesktopW(w!("NimbusTest"), null(), null(), 0, 0x1000_0000, null());
+            assert!(!desk.is_null() && SetThreadDesktop(desk) != 0);
+            let make = |class: *const u16| {
+                let mut c: WNDCLASSW = std::mem::zeroed();
+                c.lpfnWndProc = Some(DefWindowProcW);
+                c.lpszClassName = class;
+                RegisterClassW(&c);
+                CreateWindowExW(0, class, w!(""), WS_POPUP | WS_VISIBLE, 0, 0, 200, 40, null_mut(), null_mut(), null_mut(), null())
+            };
+            let (tray, second, target) = (make(w!("Shell_TrayWnd")), make(w!("Shell_SecondaryTrayWnd")), make(w!("NimbusHookTarget")));
+            let m = LoadLibraryW(win::wide(&dll).as_ptr());
+            assert!(!m.is_null(), "not there: {dll}");
+            let go: unsafe extern "system" fn(i32, usize, isize) -> isize = std::mem::transmute(GetProcAddress(m, c"GetMsgProc".as_ptr() as _).unwrap());
+            let mut msg: MSG = std::mem::zeroed();
+            go(0, 0, &mut msg as *mut _ as isize);
+            assert!(!GetPropW(tray, w!("NimbusWatch")).is_null());
+            for h in [tray, second] {
+                SetWindowRgn(h, CreateRectRgn(0, 0, 0, 0), 1);
+                ShowWindow(h, SW_HIDE);
+            }
+            SetPropW(tray, w!("NimbusHid"), 1 as _);
+            let turn = |s: u64| {
+                let t = std::time::Instant::now();
+                while t.elapsed().as_secs() < s {
+                    let mut m: MSG = std::mem::zeroed();
+                    while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            };
+            turn(22);
+            assert_eq!(IsWindowVisible(tray), 0, "the helper is there: left alone");
+            DestroyWindow(target);
+            turn(12);
+            assert_eq!(IsWindowVisible(tray), 0, "the helper may be starting again");
+            turn(12);
+            for h in [tray, second] {
+                assert!(IsWindowVisible(h) != 0 && GetWindowRgnBox(h, &mut std::mem::zeroed()) == 0);
+            }
+            assert!(GetPropW(tray, w!("NimbusHid")).is_null());
+        });
+        t.join().unwrap();
+    }
+}
+
 /// Nimbus claims Start while its dock replaces the taskbar, unless it just asked for Windows' own Start
 pub fn claim(on: bool) {
     let t = TARGET.load(SeqCst);

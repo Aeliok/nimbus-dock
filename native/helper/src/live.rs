@@ -1,5 +1,5 @@
 //! Live state: attention, progress, badges, volume, audio meter, window snapping
-use crate::{audio, event, icons, lock, log, win};
+use crate::{apps, audio, event, icons, lock, log, win};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -84,14 +84,20 @@ pub fn volume_key(vk: u32) {
 }
 fn apply_volume_key(vk: u32) -> crate::Res<()> {
     let (v, m) = audio::state()?;
+    // told at once, and also when there is nothing more to change: at the top or the bottom one still wants to see it
+    let say = |v: f32, m: bool| event("volume", json!({ "vol": (v * 100.0).round_ties_even() as i64, "mute": m, "key": true }));
     if vk == 0xAD {
-        return audio::set_mute(!m);
+        audio::set_mute(!m)?;
+        say(v, !m);
+        return Ok(());
     }
     let v = (v + if vk == 0xAF { 0.02 } else { -0.02 }).clamp(0.0, 1.0);
-    audio::set_volume((v * 50.0).round_ties_even() / 50.0)?;
+    let v = (v * 50.0).round_ties_even() / 50.0;
+    audio::set_volume(v)?;
     if m {
         audio::set_mute(false)?;
     }
+    say(v, false);
     Ok(())
 }
 
@@ -99,6 +105,7 @@ fn apply_volume_key(vk: u32) -> crate::Res<()> {
 #[derive(Default)]
 pub struct Ticker {
     vol: Option<(i64, bool)>,
+    uses: Value,
 }
 impl Ticker {
     pub fn tick(&mut self, tick: u64) {
@@ -129,6 +136,13 @@ impl Ticker {
         }
         for (name, data) in out {
             event(name, data);
+        }
+        if tick % 12 == 0 {
+            let v = apps::listening();
+            if v != self.uses {
+                self.uses = v.clone();
+                event("listening", v);
+            }
         }
         if tick % 2 == 0 {
             if let Ok((v, m)) = audio::state() {

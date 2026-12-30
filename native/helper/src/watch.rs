@@ -17,6 +17,9 @@ pub static ZONE: Mutex<Option<([i32; 3], bool)>> = Mutex::new(None);
 /// report mouse presses (a panel is open, or the cursor is over the dock)
 pub static CLICKS: AtomicBool = AtomicBool::new(false);
 
+/// the main loop has gone round since this was last looked at
+pub static ALIVE: AtomicBool = AtomicBool::new(false);
+
 fn pause(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
@@ -147,6 +150,7 @@ fn main_loop() {
     let mut clip = Changes(unsafe { GetClipboardSequenceNumber() });
     let (mut ticker, mut tick) = (live::Ticker::default(), 0u64);
     loop {
+        ALIVE.store(true, SeqCst);
         taskbar::keep_hidden();
         win::track();
         let f = win::fullscreen();

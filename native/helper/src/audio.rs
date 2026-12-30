@@ -8,7 +8,9 @@ use std::sync::Mutex;
 use windows::core::{IUnknown, Interface, GUID, HRESULT, HSTRING, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::KernelStreaming::*;
 use windows::Win32::System::Com::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 
@@ -21,7 +23,7 @@ fn default() -> Res<IMMDevice> {
 fn on_default<T: Interface>() -> Res<T> {
     unsafe { default()?.Activate(CLSCTX_ALL, None).map_err(err) }
 }
-unsafe fn take(p: PWSTR) -> String {
+pub unsafe fn take(p: PWSTR) -> String {
     if p.is_null() {
         return String::new();
     }
@@ -41,6 +43,71 @@ pub fn set_volume(x: f32) -> Res<()> {
 pub fn set_mute(m: bool) -> Res<()> {
     unsafe { on_default::<IAudioEndpointVolume>()?.SetMute(m, null()).map_err(err) }
 }
+// ---------------------------------------------------------------- microphone
+/// the one in use for calls and the one in use for everything else: often the same
+fn mics() -> Res<Vec<IAudioEndpointVolume>> {
+    let e = enumerator()?;
+    let all = unsafe { [eCommunications, eConsole].iter().filter_map(|r| e.GetDefaultAudioEndpoint(eCapture, *r).and_then(|d| d.Activate(CLSCTX_ALL, None)).ok()).collect::<Vec<_>>() };
+    if all.is_empty() { Err("no microphone".into()) } else { Ok(all) }
+}
+pub fn mic_muted() -> Res<bool> {
+    unsafe { mics()?[0].GetMute().map(|m| m.as_bool()).map_err(err) }
+}
+pub fn mute_mic(m: bool) -> Res<()> {
+    mics()?.iter().try_for_each(|v| unsafe { v.SetMute(m, null()).map_err(err) })
+}
+
+// ---------------------------------------------------------------- Bluetooth headphones and speakers
+/// every Bluetooth sound device paired with the PC: its name, whether it is connected, the parts that can connect it
+fn bluetooth() -> Res<Vec<(String, bool, Vec<IKsControl>)>> {
+    const NAME: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x026e516e_b814_414b_83cd_856d6fef4822), pid: 2 };
+    let mut out: Vec<(String, bool, Vec<IKsControl>)> = Vec::new();
+    unsafe {
+        let e = enumerator()?;
+        let all = e.EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0)).map_err(err)?;
+        for i in 0..all.GetCount().map_err(err)? {
+            let one = || -> windows::core::Result<Option<(String, bool, IKsControl)>> {
+                let d = all.Item(i)?;
+                let t: IDeviceTopology = d.Activate(CLSCTX_ALL, None)?;
+                let id = take(t.GetConnector(0)?.GetDeviceIdConnectedTo()?);
+                if !id.to_lowercase().contains("bth") {
+                    return Ok(None);
+                }
+                let k: IKsControl = e.GetDevice(&HSTRING::from(id))?.Activate(CLSCTX_ALL, None)?;
+                let name = d.OpenPropertyStore(STGM_READ)?.GetValue(&NAME)?.to_string();
+                Ok(Some((name, d.GetState()? == DEVICE_STATE_ACTIVE, k)))
+            };
+            let Ok(Some((name, on, k))) = one() else { continue };
+            match out.iter_mut().find(|o| o.0 == name) {
+                Some(o) => {
+                    o.1 |= on;
+                    o.2.push(k);
+                }
+                None => out.push((name, on, vec![k])),
+            }
+        }
+    }
+    Ok(out)
+}
+pub fn bt_devices() -> Res<Value> {
+    Ok(bluetooth()?.into_iter().map(|(n, on, _)| json!({ "name": n, "on": on })).collect())
+}
+/// asks the headphones to come, or lets them go
+pub fn bt_connect(name: &str, on: bool) -> Res<()> {
+    let (_, _, all) = bluetooth()?.into_iter().find(|d| d.0 == name).ok_or("no such device")?;
+    let mut last = Err("nothing to connect".to_string());
+    for k in all {
+        // KSPROPSETID_BtAudio: 0 connects, 1 lets go
+        let p = KSIDENTIFIER { Anonymous: KSIDENTIFIER_0 { Anonymous: KSIDENTIFIER_0_0 { Set: GUID::from_u128(0x7fa06c40_b8f6_4c7e_8556_e8c33a12e54d), Id: if on { 0 } else { 1 }, Flags: 1 } } };
+        let mut n = 0;
+        let r = unsafe { k.KsProperty(&p, size_of::<KSIDENTIFIER>() as u32, std::ptr::null_mut(), 0, &mut n) }.map_err(err);
+        if last.is_err() {
+            last = r;
+        }
+    }
+    last
+}
+
 pub fn meter() -> Res<IAudioMeterInformation> {
     on_default()
 }
@@ -121,7 +188,7 @@ pub fn session_mute(pid: u32, m: bool) -> Res<()> {
 }
 
 /// the name an app shows ("Firefox", "Steam"), not its file name; read once per program
-fn app_name(exe: &str) -> String {
+pub fn app_name(exe: &str) -> String {
     static NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
     if exe.is_empty() {
         return String::new();

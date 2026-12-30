@@ -28,9 +28,20 @@ fn manager() -> Res<Manager> {
 fn playing(s: &Session) -> bool {
     s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|p| p == Status::Playing)
 }
+/// chats and calls: whoever speaks there is not something one listens to
+const TALK: &[&str] = &["discord", "vesktop", "telegram", "ayugram", "64gram", "whatsapp", "msteams", "microsoftteams", "teams.exe", "squirrel.teams", "zoom.us", "zoom.exe", "zoomvideo", "skype", "slack", "signal.exe", "signal-desktop", "viber", "messenger", "webex", "ciscocollab", "teamspeak", "ts3client", "mumble", "guilded", "wechat", "weixin", "element.exe", "element-desktop", "line.exe\0"];
+fn talks(app: &str) -> bool {
+    let app = app.to_lowercase();
+    TALK.iter().any(|t| match t.strip_suffix('\0') {
+        Some(t) => app == t, // too short a name to be looked for within others
+        None => app.contains(t),
+    })
+}
 /// the one that is playing, or the one Windows considers current
 fn session(m: &Manager) -> Option<Session> {
-    m.GetSessions().ok().and_then(|l| l.into_iter().find(playing)).or_else(|| m.GetCurrentSession().ok())
+    let ok = |s: &Session| !s.SourceAppUserModelId().is_ok_and(|a| talks(&a.to_string()));
+    let all: Vec<Session> = m.GetSessions().ok()?.into_iter().filter(ok).collect();
+    all.iter().find(|s| playing(s)).cloned().or_else(|| m.GetCurrentSession().ok().filter(ok)).or_else(|| all.first().cloned())
 }
 
 pub fn start() {
@@ -61,6 +72,8 @@ struct Player {
     since: Option<Instant>,
     read: Option<Instant>,
     missing: u32,
+    /// the app that plays and its program
+    app: (String, String),
 }
 impl Player {
     fn poll(&mut self) -> Res<Value> {
@@ -121,9 +134,13 @@ impl Player {
                 }
             }
         }
+        let app = str(s.SourceAppUserModelId());
+        if app != self.app.0 {
+            self.app = (app.clone(), crate::apps::program(&app));
+        }
         let round = |v: f64| (v * 100.0).round() / 100.0;
         let mut d = json!({
-            "key": key, "title": title, "artist": artist, "album": album, "app": str(s.SourceAppUserModelId()), "playing": on,
+            "key": key, "title": title, "artist": artist, "album": album, "app": app, "program": self.app.1, "playing": on,
             "position": round(pos), "duration": round(dur), "shuffle": shuffle(s), "repeat": repeat(s).map_or("", repeat_name),
         });
         if changed {
@@ -227,6 +244,18 @@ pub fn radio_set(kind: &str, on: bool) -> Res<Value> {
     radios()
 }
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn chats_are_not_music() {
+        for a in ["com.squirrel.Discord.Discord", "Telegram.exe", "TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram.TelegramDesktop.Store", "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "MSTeams_8wekyb3d8bbwe!MSTeams", "LINE.exe"] {
+            assert!(super::talks(a), "{a}");
+        }
+        for a in ["308046B0AF4A39CB", "firefox.exe", "Spotify.exe", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Chrome", "MSEdge", "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "vlc.exe", "ZoomPlayer.exe", "Offline.exe"] {
+            assert!(!super::talks(a), "{a}");
+        }
+    }
+}
 #[cfg(test)]
 mod live {
     // watches the test player: cargo test live_covers -- --ignored --nocapture

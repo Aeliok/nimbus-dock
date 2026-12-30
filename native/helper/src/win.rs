@@ -63,6 +63,27 @@ pub fn exe_path(pid: u32) -> String {
     cache.insert(pid, p.clone());
     p
 }
+/// is a program of that name open?
+pub fn running(exe: &str) -> bool {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    let name = exe.rsplit('\\').next().unwrap_or(exe);
+    unsafe {
+        let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if s == INVALID_HANDLE_VALUE {
+            return true;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(s, &mut e);
+        let mut found = false;
+        while more != 0 && !found {
+            found = same_text(&text(&e.szExeFile), name);
+            more = Process32NextW(s, &mut e);
+        }
+        CloseHandle(s);
+        found
+    }
+}
 pub fn same_text(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
 }

@@ -3,6 +3,7 @@ use crate::{log, shell, win};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
 use std::time::Duration;
+use windows_sys::w;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -59,6 +60,17 @@ fn visible(show: bool) {
         unsafe {
             SetWindowRgn(t, if show { null_mut() } else { CreateRectRgn(0, 0, 0, 0) }, 1);
             ShowWindow(t, if show { SW_SHOW } else { SW_HIDE });
+        }
+    }
+    // NimbusHook.dll, inside Explorer, gives it back if Nimbus and this helper are both ended by force
+    let p = primary();
+    if !p.is_null() {
+        unsafe {
+            if show {
+                RemovePropW(p, w!("NimbusHid"));
+            } else {
+                SetPropW(p, w!("NimbusHid"), (PREV.load(SeqCst).max(0) + 1) as usize as _);
+            }
         }
     }
 }
