@@ -42,10 +42,21 @@ pub struct Bar {
     pub goal: Cell<R>,
     /// the wide bar, which stays while the panel is open beside it
     pub band: Cell<R>,
+    /// the wide bar in three pieces: all of it, and each of them
+    pub islands: Cell<Option<(R, [R; 3])>>,
     pub rest: R,
     /// the panel has just closed under the mouse
     pub rests: bool,
     pub notch_t: u64,
+}
+/// what the PC is doing, for the bar
+#[derive(Default)]
+pub struct Load {
+    pub cpu: Option<f32>,
+    pub mem: f64,
+    was: (u64, u64),
+    at: f64,
+    sky: Option<f64>,
 }
 #[derive(Default)]
 pub struct Dock {
@@ -75,13 +86,21 @@ pub struct Dock {
     pub fullscreen: bool,
     pub covered: bool,
     pub battery: Option<(u32, bool)>,
+    pub load: Load,
     watch: Option<bool>,
     min_t: u64,
     band_tries: u32,
+    /// when the helper was last asked whether it is there, and when it last said so
+    pinged: f64,
+    pong: f64,
     minute: i32,
     /// the last press seen: when, where, and whether it was the second of two
     down: (f64, f32, f32),
     pub started: f64,
+    /// when a program was asked for its own menu (a right click on its tray icon); 0: none
+    pub lent: f64,
+    /// in the checks: what is under the pointer is another program's
+    other: bool,
 }
 impl App {
     pub fn bar(&self, win: usize) -> Option<&Bar> {
@@ -110,13 +129,25 @@ impl App {
     pub fn over(&self, win: usize, p: (i32, i32), margin: f32) -> bool {
         let w = &self.wins[win];
         let on = |h: &R| h.w > 0.0 && rect(w.at[0] as f32 + h.x * w.z, w.at[1] as f32 + h.y * w.z, h.w * w.z, h.h * w.z).grow(margin).has(p.0 as f32, p.1 as f32);
-        w.shown && [w.hot, w.band].iter().any(on)
+        w.shown && w.areas.iter().any(on)
+    }
+    /// a program's own menu is open: it has the keyboard, and nothing closes behind it
+    pub fn lent(&self) -> bool {
+        self.d.lent > 0.0 && self.now() - self.d.lent < 20000.0
+    }
+    /// what is in sight at a point of the screen is Nimbus, not a menu or a window lying over it
+    fn mine(&self, p: (i32, i32)) -> bool {
+        if self.bench {
+            return !self.d.other;
+        }
+        let h = unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(windows::Win32::Foundation::POINT { x: p.0, y: p.1 }) };
+        self.wins.iter().any(|w| w.inp == h || w.vis == h)
     }
     pub fn cursor_win(&self) -> usize {
         let (x, y) = self.cursor();
         let on = |b: &&Bar| {
-            let r = self.screens[self.wins[b.win].screen].r;
-            b.on && x >= r[0] && x < r[2] && y >= r[1] && y < r[3]
+            let Some(r) = self.screens.get(self.wins[b.win].screen).filter(|_| b.on).map(|s| s.r) else { return false };
+            x >= r[0] && x < r[2] && y >= r[1] && y < r[3]
         };
         self.d.bars.iter().find(on).map_or(self.main_win(), |b| b.win)
     }
@@ -127,11 +158,21 @@ pub fn start(a: &mut App) {
     a.d.app_order = a.cfg.raw.get("appOrder").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     look::retheme(a);
     icons::start(a);
+    motion(a);
+    if !a.bench {
+        // told when the brightness of a portable PC changes
+        unsafe {
+            use windows::Win32::System::{Power::RegisterPowerSettingNotification, SystemServices::GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS};
+            let h = windows::Win32::Foundation::HANDLE(a.work.window().0);
+            let _ = RegisterPowerSettingNotification(h, &GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS, windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
+    }
     a.work.start_helper();
     screens(a);
     helper_started(a);
     pinned_changed(a);
     battery(a);
+    load(a);
     a.work.every(250.0, |a| {
         poll(a);
         media::tick(a);
@@ -143,11 +184,16 @@ pub fn start(a: &mut App) {
             a.dirty();
         }
     });
-    a.work.every(3000.0, |a| a.tell("ping", json!({})));
+    a.work.every(3000.0, beat);
+    a.work.every(2000.0, |a| a.guard());
     a.work.every(20000.0, look::refresh);
     a.say_screens();
     a.work.every(4000.0, |a| a.watch_screens()); // HDR, and how bright Windows wants white
     a.work.every(30000.0, battery);
+    a.work.every(1000.0, load);
+    a.work.every(500.0, card::tick);
+    a.after(2500.0, sysctl::stats); // by cable or not: the bar shows it
+    a.work.every(60000.0, sysctl::stats);
     island::start(a);
     media::start(a);
     panel::start(a);
@@ -159,12 +205,69 @@ pub fn start(a: &mut App) {
         a.work.every(6.0 * 3_600_000.0, settings::check);
     }
 }
+/// each looks after the other: the helper starts a Nimbus that stopped answering again, and Nimbus does it with the helper
+fn beat(a: &mut App) {
+    let now = a.now();
+    if now - a.d.pinged > 9000.0 {
+        a.d.pong = now; // the PC was asleep, or too busy for either
+    }
+    a.d.pinged = now;
+    if a.work.helper_running() && now - a.d.pong > 45000.0 {
+        log("the helper stopped answering: starting it again");
+        a.d.pong = now;
+        a.work.kill_helper();
+    }
+    a.tell("ping", json!({}));
+}
+fn motion(a: &App) {
+    ui::STILL.store(!a.bench && !sys::animations(), std::sync::atomic::Ordering::Relaxed);
+}
+/// Two light readings a second at most, so the numbers are there as soon as the bar is, over a game too; nothing is drawn while it is out of sight
+fn load(a: &mut App) {
+    let c = &a.cfg;
+    let (busy, sky) = (c.bar_cpu || c.bar_ram, c.bar_weather);
+    if c.notch() || !(busy || sky) {
+        return;
+    }
+    let now = a.now();
+    let seen = a.d.bars.iter().any(|b| b.on && !b.hidden);
+    if sky && seen && a.d.load.sky.is_none_or(|t| now - t > 60000.0) {
+        a.d.load.sky = Some(now);
+        weather::load(a, false);
+    }
+    let since = now - a.d.load.at;
+    if !busy || (a.d.load.at > 0.0 && since < 250.0) {
+        return; // too close to the last one: noise
+    }
+    let first = a.d.load.at == 0.0 || since > 6000.0;
+    if first {
+        // the processor needs two readings: the second comes at once
+        a.after(300.0, load);
+    }
+    let (t, mem) = (sys::cpu_times(), (sys::memory().0 / 1073741824.0 * 10.0).round() / 10.0);
+    let l = &mut a.d.load;
+    let was = std::mem::replace(&mut l.was, t);
+    l.at = now;
+    // after a long pause it would be the average of all that time
+    let cpu = if !first && t.1 > was.1 { Some((100.0 * (1.0 - (t.0 - was.0) as f32 / (t.1 - was.1) as f32)).round().clamp(0.0, 100.0)) } else { l.cpu };
+    if (cpu, mem) != (l.cpu, l.mem) {
+        (l.cpu, l.mem) = (cpu, mem);
+        if seen {
+            a.dirty();
+        }
+    }
+}
 fn battery(a: &mut App) {
     use windows::Win32::System::Power::*;
     let mut s = SYSTEM_POWER_STATUS::default();
     let ok = unsafe { GetSystemPowerStatus(&mut s) }.is_ok();
     let b = (ok && s.BatteryFlag & 128 == 0 && s.BatteryFlag != 255 && s.BatteryLifePercent <= 100).then_some((s.BatteryLifePercent as u32, s.ACLineStatus == 1));
     if b != a.d.battery {
+        // said once at each of these
+        let low = |b: Option<(u32, bool)>| b.filter(|b| !b.1).map_or(0, |b| if b.0 <= 10 { 2 } else { (b.0 <= 20) as u8 });
+        if let (true, Some((p, _)), true) = (low(b) > low(a.d.battery), b, a.d.battery.is_some()) {
+            island::battery(a, p);
+        }
         a.d.battery = b;
         a.dirty();
     }
@@ -196,7 +299,7 @@ pub fn screens(a: &mut App) {
     bar::refresh(a);
     update_all(a);
 }
-fn place(a: &mut App, win: usize) {
+pub fn place(a: &mut App, win: usize) {
     let s = a.screens[a.wins[win].screen].clone();
     let z = a.cfg.scale * BASE_ZOOM * s.scale;
     let mut bottom = s.r[3];
@@ -232,11 +335,16 @@ pub fn update(a: &mut App, win: usize) {
     let (hover, reveal, mut t) = (b.hover, b.reveal, b.fs_t);
     if a.d.fullscreen && !open {
         set_hidden(a, win, true);
+        if main && island::over_game(a) {
+            a.work.cancel(&mut t);
+            a.bar_mut(win).unwrap().fs_t = 0;
+            return a.show_win(win, true);
+        }
         // once it has slid out the window goes too, so it doesn't sit on top of games
         if t == 0 && a.wins[win].shown {
             let id = a.after(300.0, move |a| {
                 a.bar_mut(win).unwrap().fs_t = 0;
-                if a.d.fullscreen && a.panel.open != Some(win) {
+                if a.d.fullscreen && a.panel.open != Some(win) && !(main && island::over_game(a)) {
                     a.show_win(win, false);
                 }
             });
@@ -250,8 +358,8 @@ pub fn update(a: &mut App, win: usize) {
     let how = a.cfg.shows();
     // the band is reserved on the main screen only: on the others the wide bar would cover the edge of windows
     let auto = how == "hover" || (how == "smart" && main && a.d.covered) || (a.cfg.full() && !main);
-    let pop = a.pop.dock == win && a.pop.up();
-    set_hidden(a, win, !(open || hover || !auto || pop || now < reveal));
+    let pop = a.pop.dock == win && (a.pop.up() || a.pop.returns());
+    set_hidden(a, win, !(open || hover || !auto || pop || (main && island::is_open(a)) || now < reveal));
 }
 fn set_hidden(a: &mut App, win: usize, on: bool) {
     let b = a.bar_mut(win).unwrap();
@@ -268,6 +376,10 @@ fn set_hidden(a: &mut App, win: usize, on: bool) {
 pub fn poll(a: &mut App) {
     let (p, now) = (a.cursor(), a.now());
     let over_pop = pop::over(a, p);
+    // back on Nimbus, well after the menu was asked for: it is gone, or no longer wanted
+    if a.lent() && now - a.d.lent > 1500.0 && (over_pop || a.d.bars.iter().any(|b| a.over(b.win, p, 0.0))) && a.mine(p) {
+        a.d.lent = 0.0;
+    }
     let mut any = false;
     for n in 0..a.d.bars.len() {
         let (win, on, hidden) = (a.d.bars[n].win, a.d.bars[n].on, a.d.bars[n].hidden);
@@ -300,7 +412,7 @@ pub fn poll(a: &mut App) {
     }
     pop::follow(a, p, over_pop);
     let toast = a.toast.win.is_some_and(|w| a.over(w, p, 0.0));
-    let watch = a.panel.open.is_some() || a.pop.stays() || any || over_pop || toast;
+    let watch = a.panel.open.is_some() || a.pop.stays() || island::is_open(a) || any || over_pop || toast;
     if a.d.watch != Some(watch) {
         a.d.watch = Some(watch);
         a.tell("clickwatch", json!({ "on": watch }));
@@ -339,6 +451,7 @@ pub fn helper_started(a: &mut App) {
     let me = std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned();
     let hwnd = a.wins[a.main_win()].vis.0 as isize as i64;
     a.d.watch = None;
+    a.d.pong = a.now();
     // a new helper only tells what changes from here on
     (a.d.covered, a.d.fullscreen) = (false, false);
     update_all(a);
@@ -450,6 +563,10 @@ pub fn event(a: &mut App, name: &str, data: Value) {
             update_all(a);
         }
         "mousedown" => pressed_somewhere(a, &data),
+        "pong" => {
+            a.d.pong = a.now();
+            return;
+        }
         "cursor" => return poll(a), // comes with every movement: what it changes asks for its own frame
         "landed" => bar::landed(a, data.as_i64().unwrap_or(0)),
         "startkey" => {
@@ -505,7 +622,10 @@ pub fn event(a: &mut App, name: &str, data: Value) {
                 });
             }
         }
-        "volume" => island::volume(a, data["vol"].as_f64().unwrap_or(0.0) as f32, data["mute"] == true),
+        "volume" => island::volume(a, data["vol"].as_f64().unwrap_or(0.0) as f32, data["mute"] == true, data["key"] == true),
+        "listening" => sysctl::listening(a, &data),
+        // the app didn't answer: at least it opens
+        "unanswered" => start::launch(a, data.as_str().unwrap_or("")),
         "peak" => return media::peak(a, data.as_f64().unwrap_or(0.0) as f32),
         _ => {}
     }
@@ -516,15 +636,26 @@ pub fn event(a: &mut App, name: &str, data: Value) {
 fn pressed_somewhere(a: &mut App, d: &Value) {
     let n = |k: &str| d[k].as_f64().unwrap_or(0.0) as i32;
     let (p, b) = ((n("x"), n("y")), n("b"));
+    let mine = a.mine(p);
+    if a.lent() && !mine {
+        // chosen from that menu, or pressed away from it: the menu does the rest, and the keyboard stays where it is
+        panel::close(a, "menu");
+        a.d.lent = 0.0;
+        return pop::hide(a);
+    }
     if let Some(w) = a.panel.open {
-        if !a.panel.tray_hold && !a.panel.dialog && !a.over(w, p, 2.0) && !pop::over(a, p) {
+        if !a.panel.dialog && !a.over(w, p, 2.0) && !pop::over(a, p) {
             panel::close(a, "click outside");
         }
     }
     if a.panel.open.is_none() && a.pop.up() && !pop::over(a, p) && !a.d.bars.iter().any(|b| a.over(b.win, p, 2.0)) {
         pop::hide(a);
     }
-    if !a.cfg.uses(a.cfg.click_rescue) {
+    if island::is_open(a) && !a.over(a.main_win(), p, 2.0) && !pop::over(a, p) {
+        island::player(a, false);
+    }
+    // a press on something lying over the dock is not for the dock
+    if !mine || !a.cfg.uses(a.cfg.click_rescue) {
         return;
     }
     let order = a.pop.win.into_iter().chain(a.toast.win).chain(a.d.bars.iter().filter(|b| !b.hidden).map(|b| b.win));
@@ -570,6 +701,11 @@ pub fn moved(a: &mut App, i: usize) {
 /// a button went down; false when the press must do nothing: the second of a double click that has just opened or closed the
 /// panel would land on whatever came under the mouse, and so would one on a notch that hovering has just opened
 pub fn pressed(a: &mut App, i: usize, left: bool) -> bool {
+    a.panel.tabbed = None;
+    if std::mem::take(&mut a.d.lent) > 0.0 && left && a.panel.open == Some(i) {
+        let h = a.wins[i].inp.0 as isize as i64;
+        a.tell("focus", json!({ "hwnd": h })); // the keyboard comes back
+    }
     let (now, (x, y)) = (a.now(), a.wins[i].mouse.unwrap_or_default());
     let (t, lx, ly) = std::mem::replace(&mut a.d.down, (now, x, y));
     if !left || a.wins[i].kind != Kind::Dock {
@@ -582,6 +718,9 @@ pub fn pressed(a: &mut App, i: usize, left: bool) -> bool {
     if a.panel.open == Some(i) {
         a.panel.sticky = true; // using a panel opened by hovering keeps it open
     }
+    if island::is_open(a) && !(i == a.main_win() && a.wins[i].tree.as_ref().is_some_and(|t| island::on_it(t, x, y))) {
+        island::player(a, false);
+    }
     let keeps = a.wins[i].tree.as_ref().is_some_and(|t| pop::toggles(t, x, y));
     if !keeps {
         pop::hide(a);
@@ -589,26 +728,37 @@ pub fn pressed(a: &mut App, i: usize, left: bool) -> bool {
     true
 }
 pub fn key(a: &mut App, i: usize, vk: u16, again: bool) {
-    if a.wins[i].kind == Kind::Dock {
-        panel::key(a, i, vk, again);
+    match a.wins[i].kind {
+        Kind::Dock => panel::key(a, i, vk, again),
+        Kind::Toast => toast::key(a, vk, again),
+        _ => {}
     }
     a.dirty_win(i);
 }
 pub fn typed(a: &mut App, i: usize, c: u16) {
-    if a.wins[i].kind == Kind::Dock {
+    if matches!(a.wins[i].kind, Kind::Dock | Kind::Toast) {
         panel::typed(a, c);
         a.dirty_win(i);
     }
 }
 pub fn focus(a: &mut App, i: usize, on: bool) {
-    if !on && a.panel.open == Some(i) && !a.panel.tray_hold && !a.panel.dialog && a.now() - a.panel.opened_at > 800.0 {
+    if !on && a.panel.open == Some(i) && !a.lent() && !a.panel.dialog && a.now() - a.panel.opened_at > 800.0 {
         panel::close(a, "focus lost");
     }
 }
-pub fn system(a: &mut App, msg: u32, _w: usize) {
+pub fn system(a: &mut App, msg: u32, w: usize) {
     use windows::Win32::UI::WindowsAndMessaging::*;
     match msg {
+        app::WM_BRIGHT => {
+            let v = w as f32;
+            // the first time it only says how it is
+            if a.sys.bright_was.replace(v).is_some_and(|o| o != v) && a.d.battery.is_some() && a.cfg.uses(a.cfg.osd) && !a.sys.held("bright") {
+                a.sys.bright = Some(v);
+                island::brightness(a, v);
+            }
+        }
         WM_SETTINGCHANGE => {
+            motion(a);
             let all: Vec<usize> = a.d.bars.iter().filter(|b| b.on).map(|b| b.win).collect();
             all.into_iter().for_each(|w| place(a, w));
         }
@@ -694,6 +844,7 @@ pub fn save(a: &mut App, set: Value) {
     if old.autostart != a.cfg.autostart {
         startup::set(a);
     }
+    load(a);
     bar::refresh(a);
     update_all(a);
 }
@@ -705,6 +856,7 @@ pub fn view(a: &App, i: usize, ui: &Ui) -> (El, R) {
         Kind::Pop => pop::view(a, i, ui),
         Kind::Toast => toast::view(a, i, ui),
         Kind::Switch => switch::view(a, i, ui),
+        Kind::Osd => osd::view(a, i, ui),
     }
 }
 
@@ -718,7 +870,7 @@ pub fn check(a: &mut App, what: &str, v: &Value) -> Value {
                 "helper": a.work.helper_running(), "windows": a.d.windows.len(), "items": items, "icons": a.icons.loaded(), "hidden": b.hidden, "hover": b.hover, "covered": a.d.covered, "fullscreen": a.d.fullscreen,
                 "shown": a.wins[b.win].shown, "panel": a.panel.open, "tab": a.panel.tab, "pop": a.pop.key, "accent": a.seed.to_hex(), "vol": a.sys.vol, "mute": a.sys.mute,
                 "rest": [b.rest.x, b.rest.y, b.rest.w, b.rest.h], "hot": [a.wins[b.win].hot.x, a.wins[b.win].hot.y, a.wins[b.win].hot.w, a.wins[b.win].hot.h],
-                "pending": a.icons.pending(), "media": a.media.now.as_ref().map(|m| m.title.clone()), "art": a.media.art.as_ref().map(|p| [p.w, p.h]), "moving": a.wins[b.win].ui.moving.get(), "island": island::up(a), "switch": switch::check(a), "band": [a.wins[b.win].band.x, a.wins[b.win].band.y, a.wins[b.win].band.w, a.wins[b.win].band.h],
+                "pending": a.icons.pending(), "media": a.media.now.as_ref().map(|m| m.title.clone()), "art": a.media.art.as_ref().map(|p| [p.w, p.h]), "moving": a.wins[b.win].ui.moving.get(), "areas": a.wins[b.win].areas.iter().map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<_>>(), "load": [a.d.load.cpu.unwrap_or(-1.0) as f64, a.d.load.mem], "island": island::up(a), "player": island::is_open(a), "switch": switch::check(a), "band": [a.wins[b.win].band.x, a.wins[b.win].band.y, a.wins[b.win].band.w, a.wins[b.win].band.h],
             })
         }
         "tab" => {
@@ -729,18 +881,57 @@ pub fn check(a: &mut App, what: &str, v: &Value) -> Value {
         }
         "toast" => {
             let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            toast::show(a, "Claude".into(), s("id"), s("title"), s("body"));
+            toast::show(a, "Claude".into(), notes::Note { app_id: s("id"), title: s("title"), body: s("body"), ..Default::default() }, true);
             json!({ "ok": true })
+        }
+        // a second monitor beside the real one, and which of the two one is on
+        "monitor" => {
+            if a.screens.len() < 2 {
+                let mut s = a.screens[0].clone();
+                (s.r, s.primary) = ([s.r[2], 0, s.r[2] + 1920, 1080], false);
+                a.screens.push(s);
+                screens(a);
+            }
+            a.on_screen = v["on"].as_u64().map(|n| n as usize);
+            json!({ "wins": a.wins.iter().map(|w| json!({ "kind": format!("{:?}", w.kind), "screen": w.screen, "shown": w.shown, "at": w.at })).collect::<Vec<_>>() })
+        }
+        // the second monitor is pulled out, the way Windows tells it
+        "unplug" => {
+            let s = a.screens[..1].to_vec();
+            a.new_screens(s);
+            json!({ "over": a.cursor_win(), "wins": a.wins.iter().map(|w| json!([format!("{:?}", w.kind), w.screen, w.shown])).collect::<Vec<_>>() })
+        }
+        // read as they come from Windows
+        "notes" => {
+            notes::read(a, v["list"].as_array().map_or(&[], |v| v));
+            json!({ "ok": true })
+        }
+        // what a screen reader is told
+        "names" => {
+            let w = &a.wins[v["win"].as_u64().unwrap_or(0) as usize];
+            let t = w.tree.clone();
+            let all = t.map(|t| uia::nodes(&t)).unwrap_or_default();
+            json!({ "names": all.iter().map(|n| json!([n.name, n.press, n.on])).collect::<Vec<_>>(), "tabbed": all.iter().find(|n| Some(n.id) == a.panel.tabbed).map(|n| n.name.clone()) })
         }
         "frames" => {
             let (n, t, most) = std::mem::take(&mut a.frames);
             json!({ "n": n, "mean": t / (n as f64).max(1.0), "most": most })
         }
         "hwnd" => json!({ "vis": a.wins[0].vis.0 as i64, "inp": a.wins[0].inp.0 as i64, "at": a.wins[0].at, "hot": a.wins[0].hot.w }),
+        // a program's menu over the dock, and the keyboard going to it
+        "other" => {
+            a.d.other = v["on"] == true;
+            if a.d.other {
+                let w = a.main_win();
+                focus(a, w, false);
+            }
+            json!({ "ok": true })
+        }
         "did" => json!({ "did": std::mem::take(&mut a.did) }),
         "sees" => {
-            let t = a.wins[v["win"].as_u64().unwrap_or(0) as usize].tree.clone();
-            json!({ "clips": a.clips.summary(), "toasts": a.toast.titles(), "text": t.as_ref().map(|t| t.words()), "keys": t.as_ref().map(|t| t.keys()) })
+            let w = &a.wins[v["win"].as_u64().unwrap_or(0) as usize];
+            let (t, r) = (w.tree.clone(), w.hot);
+            json!({ "hot": [r.x, r.y, r.w, r.h], "clips": a.clips.summary(), "toasts": a.toast.titles(), "text": t.as_ref().map(|t| t.words()), "keys": t.as_ref().map(|t| t.keys()) })
         }
         "eval" => json!({ "cfg": a.cfg.raw.get(v["name"].as_str().unwrap_or("")) }),
         _ => json!({ "error": "unknown" }),

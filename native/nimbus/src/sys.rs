@@ -219,6 +219,58 @@ pub fn run(exe: &str, args: &[&str]) -> Option<String> {
     let o = std::process::Command::new(exe).args(args).creation_flags(0x0800_0000).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
+/// a program that goes on by itself, without a window
+pub fn hidden(exe: &str, args: &[&str]) {
+    use std::os::windows::process::CommandExt;
+    if let Err(e) = std::process::Command::new(exe).args(args).creation_flags(0x0800_0000 | 0x0000_0200).spawn() {
+        log(&format!("not started: {e}"));
+    }
+}
+/// as administrator: Windows asks the user
+pub fn open_admin(what: &str) {
+    let f = wide(what);
+    let r = unsafe { ShellExecuteW(None, windows::core::w!("runas"), PCWSTR(f.as_ptr()), None, None, SW_SHOWNORMAL).0 as isize };
+    if r <= 32 {
+        log(&format!("not opened as administrator ({r})"));
+    }
+}
+/// files, with a program, a shortcut or an app of Start
+pub fn open_with(app: &str, files: &[String]) {
+    let store = app.strip_prefix("shell:AppsFolder\\").filter(|id| id.contains('!'));
+    let ok = if let Some(id) = store {
+        let go = || unsafe {
+            let all: Vec<_> = files.iter().map(|f| ILCreateFromPathW(PCWSTR(wide(f).as_ptr()))).collect();
+            let r = SHCreateShellItemArrayFromIDLists(&all.iter().map(|p| *p as *const _).collect::<Vec<_>>()).and_then(|items| {
+                let m: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
+                m.ActivateForFile(PCWSTR(wide(id).as_ptr()), &items, windows::core::w!("open"))
+            });
+            all.iter().for_each(|p| ILFree(Some(*p)));
+            r
+        };
+        go().is_ok()
+    } else {
+        // a path that ends with a bar would eat the quotes
+        let one = |f: &String| format!("\"{}{}\"", f, if f.ends_with('\\') { "\\" } else { "" });
+        shell(app, &files.iter().map(one).collect::<Vec<_>>().join(" "))
+    };
+    if !ok {
+        log("files not opened with that app");
+    }
+}
+/// the program that gets the press may bring its window forward
+pub fn let_forward() {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
+    }
+}
+pub fn animations() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging as sp;
+    let mut on = 1i32;
+    unsafe {
+        let _ = sp::SystemParametersInfoW(sp::SPI_GETCLIENTAREAANIMATION, 0, Some((&mut on as *mut i32).cast()), sp::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    on != 0
+}
 pub fn launch(exe: &str, args: &[String]) {
     if let Err(e) = std::process::Command::new(exe).args(args).spawn() {
         log(&format!("not opened: {e}"));

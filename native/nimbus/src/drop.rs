@@ -16,6 +16,7 @@ use windows::Win32::UI::Shell::*;
 pub struct Over {
     /// what the files are over: a folder of the dock, or "bar"
     pub over: Option<String>,
+    t: u64,
 }
 
 // ---------------------------------------------------------------- what Windows says
@@ -109,14 +110,35 @@ pub fn event(a: &mut App, d: &Value) {
         let k = e.key.as_deref()?;
         k.strip_prefix("stack:").or(k.strip_prefix("pstack:")).map(String::from)
     });
+    // an app: what is let go there opens with it, and staying on it brings its window forward
+    let app = v.iter().rev().find_map(|(e, _)| e.key.as_ref().filter(|k| k.starts_with("app:") || k.starts_with("papp:")).cloned());
     drop(v);
+    let item = |a: &App, k: &str| bar::item(a, win, k.split_once(':').map_or("", |x| x.1));
     match d["k"].as_str().unwrap_or("") {
-        "over" => a.drop.over = Some(on.unwrap_or_else(|| "bar".into())),
+        "over" => {
+            let to = on.or(app).unwrap_or_else(|| "bar".into());
+            if a.drop.over.as_ref() != Some(&to) {
+                rest(a);
+                if let Some(h) = item(a, &to).and_then(|x| x.wins.iter().min_by_key(|w| w.z).map(|w| w.hwnd)) {
+                    a.drop.t = a.after(650.0, move |a| {
+                        a.drop.t = 0;
+                        a.tell("winact", json!({ "hwnd": h, "toggle": false }));
+                    });
+                }
+                a.drop.over = Some(to);
+            }
+        }
         "drop" => {
+            rest(a);
             a.drop.over = None;
             let f: Vec<String> = d["files"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
             match on {
                 Some(dir) => a.job(move || f.iter().for_each(|s| copy_into(s, &dir)), |_, _| {}),
+                None if app.is_some() && !f.is_empty() && f.iter().all(|p| !matches!(ext(p).as_str(), "exe" | "lnk") && !Path::new(p).is_dir()) => {
+                    if let Some(x) = app.and_then(|k| item(a, &k)) {
+                        a.open_with(&x.path, f);
+                    }
+                }
                 None => {
                     let (dirs, rest): (Vec<String>, Vec<String>) = f.into_iter().partition(|p| Path::new(p).is_dir());
                     add_stacks(a, &dirs);
@@ -124,9 +146,16 @@ pub fn event(a: &mut App, d: &Value) {
                 }
             }
         }
-        _ => a.drop.over = None,
+        _ => {
+            rest(a);
+            a.drop.over = None
+        }
     }
     a.dirty();
+}
+fn rest(a: &mut App) {
+    let mut t = std::mem::take(&mut a.drop.t);
+    a.work.cancel(&mut t);
 }
 /// folders join the dock
 pub fn add_stacks(a: &mut App, dirs: &[String]) {

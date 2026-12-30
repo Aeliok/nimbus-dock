@@ -8,6 +8,7 @@ mod bar;
 mod bench;
 mod calc;
 mod calendar;
+mod card;
 mod cats;
 mod clips;
 mod color;
@@ -21,15 +22,18 @@ mod gfx;
 mod hdr;
 mod home;
 mod icons;
+mod icons_circum;
 mod icons_data;
 mod images;
 mod island;
 mod kit;
+mod liquid;
 mod look;
 mod media;
 mod monitor;
 mod notes;
 mod online;
+mod osd;
 mod panel;
 mod pop;
 mod power;
@@ -45,6 +49,8 @@ mod sysctl;
 mod theme;
 mod toast;
 mod ui;
+mod uia;
+mod update;
 mod walls;
 mod weather;
 mod work;
@@ -92,9 +98,21 @@ fn main() {
     }
     sys::log_to(&dir);
     sys::log(&format!("Nimbus {} started", env!("CARGO_PKG_VERSION")));
-    let mut a = match app::App::new(dir, bench.is_some()) {
-        Ok(a) => a,
-        Err(e) => return sys::log(&format!("could not start: {e}")),
+    if args.iter().any(|a| a == "--restarted") {
+        sys::log("started again after it stopped working");
+    }
+    // at sign-in the graphics driver may still be loading
+    let mut tries = 0;
+    let mut a = loop {
+        match app::App::new(dir.clone(), bench.is_some()) {
+            Ok(a) => break a,
+            Err(e) if tries < 20 => {
+                sys::log(&format!("could not start yet: {e}"));
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+            }
+            Err(e) => return sys::log(&format!("could not start: {e}")),
+        }
     };
     a.work.helper_exe = after("--helper").map_or_else(|| std::env::current_exe().unwrap_or_default().with_file_name("NimbusHelper.exe"), Into::into);
     a.lift = after("--lift").and_then(|v| v.parse().ok()).unwrap_or(0);

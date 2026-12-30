@@ -45,12 +45,23 @@ pub struct Sys {
     pub dnd: Option<bool>,
     pub night: Option<bool>,
     pub bright: Option<f32>,
+    pub bright_was: Option<f32>,
     pub ssid: String,
     pub bats: Vec<(String, i64)>,
     pub sessions: Vec<Session>,
     pub outs: Vec<(String, String, bool)>,
     pub nets: Option<Vec<Net>>,
     pub joining: String,
+    /// who is listening or watching right now
+    pub mic: Vec<String>,
+    pub cam: Vec<String>,
+    /// None: there is no microphone
+    pub mic_mute: Option<bool>,
+    /// Bluetooth headphones and speakers: name, connected
+    pub bt_all: Option<Vec<(String, bool)>>,
+    pub bt_busy: String,
+    /// updates of Windows wait for the PC to turn off
+    pub updates: bool,
     pub stats: Option<Stats>,
     pub hist: [Vec<f32>; 3],
     cpu_prev: (u64, u64),
@@ -71,12 +82,19 @@ impl Default for Sys {
             dnd: None,
             night: None,
             bright: None,
+            bright_was: None,
             ssid: String::new(),
             bats: vec![],
             sessions: vec![],
             outs: vec![],
             nets: None,
             joining: String::new(),
+            mic: vec![],
+            cam: vec![],
+            mic_mute: None,
+            bt_all: None,
+            bt_busy: String::new(),
+            updates: false,
             stats: None,
             hist: [vec![0.0; HIST], vec![0.0; HIST], vec![0.0; HIST]],
             cpu_prev: sys::cpu_times(),
@@ -125,6 +143,12 @@ pub fn poll(a: &mut App) {
             a.dirty();
         }
     });
+    a.ask("micget", json!({}), move |a, r| {
+        if a.sys.still("mic", t) {
+            a.sys.mic_mute = r.ok().and_then(|v| v.as_bool());
+            a.dirty();
+        }
+    });
     a.ask("brightget", json!({}), move |a, r| {
         if a.sys.still("bright", t) {
             a.sys.bright = r.ok().and_then(|v| v.as_f64()).map(|v| v as f32);
@@ -140,6 +164,53 @@ pub fn poll(a: &mut App) {
     ask_flip(a, "night");
     a.job(ssid, |a, s| {
         a.sys.ssid = s;
+        a.dirty();
+    });
+}
+/// a program began or stopped using the microphone or the camera
+pub fn listening(a: &mut App, d: &Value) {
+    let names = |k: &str| d[k].as_array().map(|v| v.iter().map(|x| x["name"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    (a.sys.mic, a.sys.cam) = (names("mic"), names("cam"));
+    if let Some(m) = d["mute"].as_bool() {
+        a.sys.mic_mute = Some(m);
+    }
+}
+pub fn flip_mic(a: &mut App) {
+    let Some(m) = a.sys.mic_mute else { return a.open("ms-settings:sound") };
+    a.sys.mic_mute = Some(!m);
+    a.sys.touch("mic");
+    a.tell("micmute", json!({ "m": !m }));
+    island::mic(a, !m);
+    a.dirty();
+}
+pub fn bt_devices(a: &mut App) {
+    a.ask("btdevices", json!({}), |a, r| {
+        let one = |x: &Value| (x["name"].as_str().unwrap_or("").to_string(), x["on"] == true);
+        let mut v: Vec<_> = r.ok().and_then(|v| v.as_array().map(|l| l.iter().map(one).collect())).unwrap_or_default();
+        v.sort_by_key(|d: &(String, bool)| (!d.1, d.0.to_lowercase()));
+        a.sys.bt_all = Some(v);
+        a.dirty();
+    });
+}
+pub fn bt_connect(a: &mut App, name: &str, on: bool) {
+    if !a.sys.bt_busy.is_empty() {
+        return;
+    }
+    a.sys.bt_busy = name.into();
+    a.ask("btconnect", json!({ "name": name, "on": on }), move |a, _| {
+        bt_devices(a);
+        // the sound gets there a moment after the device has answered
+        a.after(2500.0, |a| {
+            a.sys.bt_busy.clear();
+            bt_devices(a);
+            outputs(a);
+        });
+    });
+    a.dirty();
+}
+pub fn updates(a: &mut App) {
+    a.ask("updates", json!({}), |a, r| {
+        a.sys.updates = r == Ok(Value::Bool(true));
         a.dirty();
     });
 }
@@ -315,6 +386,7 @@ fn hush_now(a: &mut App) {
 pub fn flip(a: &mut App, k: &'static str) {
     let Some(was) = *flag(a, k) else {
         a.open(if k == "dnd" { "ms-settings:notifications" } else { "ms-settings:nightlight" });
+        pop::hide(a);
         return panel::close(a, "Windows settings");
     };
     *flag(a, k) = Some(!was);
@@ -384,6 +456,7 @@ pub fn wifi(a: &mut App) {
 pub fn join(a: &mut App, n: &Net) {
     if !n.saved {
         a.open("ms-settings:network-wifi"); // new networks ask Windows for the password
+        pop::hide(a);
         return panel::close(a, "Windows settings");
     }
     a.sys.joining = n.ssid.clone();

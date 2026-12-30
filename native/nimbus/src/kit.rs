@@ -55,7 +55,7 @@ pub fn chip_ico(t: &Theme, icon: &str, name: &'static str, key: &str) -> El {
     named(plate(t, row(vec![ico(icon, 17.0)]).pad(4.0, 10.0), Tone::Plain).key(key), name)
 }
 pub fn named(e: El, name: &'static str) -> El {
-    e.hover(move |a, e, on| crate::pop::name(a, e.win, name, e.rect, on))
+    e.named(name).hover(move |a, e, on| crate::pop::name(a, e.win, name, e.rect, on))
 }
 fn plate(t: &Theme, e: El, tone: Tone) -> El {
     let e = e.center().radius(t.radius(99.0));
@@ -63,7 +63,7 @@ fn plate(t: &Theme, e: El, tone: Tone) -> El {
         Tone::Hot => e.bg(t.hot_bg).color(t.hot_fg),
         Tone::Blue => e.bg(t.accent_bg).color(t.accent_fg),
         Tone::Plain if t.ctl == Controls::Outline => e.ring(1.2, t.ring.unwrap_or(NONE)).hbg(t.card_hi),
-        Tone::Plain => e.bg(if t.glass { t.card } else { t.card_hi }).hbg(if t.light { white(0.95) } else if t.glass { t.card_hi } else { t.card_hi.mix(white(0.17), 0.8) }),
+        Tone::Plain => e.bg(if t.glass { t.card } else { t.card_hi }).hbg(if t.light { black(0.14) } else if t.glass { t.card_hi } else { t.card_hi.mix(white(0.17), 0.8) }),
     }
     .press(0.95)
 }
@@ -128,10 +128,6 @@ pub fn switch(t: &Theme, key: &str, on: bool) -> El {
 }/// A filled part, a slim upright handle with a little air around it, and the rest. `wave`: the part already heard of a song
 /// that is playing, which flows.
 pub fn slider(t: &Theme, key: &str, v: f32, thin: bool, wave: Option<bool>, f: impl Fn(&mut App, f32, Phase) + 'static) -> El {
-    slider_at(t, key, v, thin, wave, true, f)
-}
-/// `run`: the wave asks for every frame; without it, it moves when the window is drawn again
-pub fn slider_at(t: &Theme, key: &str, v: f32, thin: bool, wave: Option<bool>, run: bool, f: impl Fn(&mut App, f32, Phase) + 'static) -> El {
     let (h, air, line, handle) = if thin { (18.0, 3.0, 5.0, 15.0) } else { (26.0, 4.0, 14.0, 24.0) };
     let (fill, track, q) = (t.fill, t.track, t.radius(line / 2.0));
     let line_of = (t.ctl == Controls::Outline).then(|| t.ring.unwrap_or(t.track));
@@ -158,8 +154,8 @@ pub fn slider_at(t: &Theme, key: &str, v: f32, thin: bool, wave: Option<bool>, r
             p.clip(rect(b, r.y, r.right() - b, r.h), || p.fill(all, q, track));
         }
         if wave.is_some() && a + 1.0 > r.x {
-            if run && wave == Some(true) {
-                ui.keep_calm();
+            if wave == Some(true) {
+                ui.keep_calm(16.0);
             }
             // long and slow, with a breath in its height; flat at both ends, and all of it when the music stops
             let turn = |ms: f64| (ui.now.get() / ms % 1.0) as f32 * std::f32::consts::TAU;

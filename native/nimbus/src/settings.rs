@@ -1,5 +1,6 @@
-//! Settings in four sections; the Windows one has Safe mode, which turns off everything Nimbus changes in Windows
+//! Settings, a page for each thing; the Windows one has Safe mode, which turns off everything Nimbus changes in Windows
 use crate::app::App;
+use crate::color::NONE;
 use crate::kit::*;
 use crate::sys::{log, log_path};
 use crate::theme::Theme;
@@ -14,9 +15,14 @@ use windows::Win32::UI::Shell::*;
 #[derive(Default)]
 pub struct Set {
     sec: usize,
+    /// the page before, on its way out; whether the next is further down
+    old: Option<std::rc::Rc<El>>,
+    down: f32,
+    gen: u32,
     pub power: power::Power,
     msg: &'static str,
     up: Up,
+    pub updating: Option<&'static str>,
     /// the colour being chosen, as lightness, strength and hue: a grey would lose its hue
     pub own: Option<(f32, f32, f32)>,
 }
@@ -26,7 +32,7 @@ enum Up {
     Idle,
     Checking,
     Latest,
-    New(String),
+    New(String, Option<update::File>),
     Error,
 }
 
@@ -188,7 +194,7 @@ pub fn check(a: &mut App) {
     a.set.up = Up::Checking;
     a.job(|| online::json("https://api.github.com/repos/Aeliok/nimbus-dock/releases/latest"), |a, r| {
         a.set.up = match r.as_ref().map(|v| v["tag_name"].as_str()) {
-            Ok(Some(v)) if newer(v, env!("CARGO_PKG_VERSION")) => Up::New(v.trim_start_matches('v').into()),
+            Ok(Some(v)) if newer(v, env!("CARGO_PKG_VERSION")) => Up::New(v.trim_start_matches('v').into(), r.as_ref().ok().and_then(update::file)),
             Ok(Some(_)) => Up::Latest,
             _ => Up::Error,
         };
@@ -217,7 +223,7 @@ pub fn list(t: &Theme, v: Vec<El>) -> El {
     card(t, col(all).gap(2.0)).pad(4.0, 4.0)
 }
 pub fn on_off(t: &Theme, key: &str, on: bool, l: &str, s: &str, f: impl Fn(&mut App) + 'static) -> El {
-    line(t, l, s, switch(t, key, on)).hbg(t.card).key(format!("sw:{key}")).click(move |a, _| f(a))
+    line(t, l, s, switch(t, key, on)).state(on).hbg(t.card).key(format!("sw:{key}")).click(move |a, _| f(a))
 }
 pub fn flag(a: &App, key: &'static str, l: &str, s: &str) -> El {
     on_off(&a.ptheme, key, a.cfg.raw[key] != false, l, s, move |a| {
@@ -241,12 +247,13 @@ pub fn head(l: &str) -> El {
 }
 
 /// Each page is about one thing: its name, its symbol, what it answers
-const PAGES: [(&str, &str, &str); 8] = [
+const PAGES: [(&str, &str, &str); 9] = [
     ("Layout", "dock", "Where the dock is, and how big"),
     ("Theme", "brush", "What the bar and the panels are made of"),
     ("Color", "sun", "Which color, and what takes it"),
     ("Icons", "widgets", "How apps and buttons are drawn"),
     ("Behavior", "zap", "When it shows, and what it does"),
+    ("On the bar", "activity", "What it tells you at a glance"),
     ("Windows", "win", "What Nimbus does in place of Windows"),
     ("Online", "cloudsun", "Weather, calendar and music"),
     ("System", "settings", "Startup, updates and help"),
@@ -274,6 +281,24 @@ fn behavior(a: &App) -> Vec<El> {
         button(a, "addstack", "Add folder", |a| pick(a, Pick::Folder, |a, v| drop::add_stacks(a, &v))),
     ])));
     vec![samples::when(a), list(t, v)]
+}
+fn glance(a: &App) -> Vec<El> {
+    let (t, notch) = (&a.ptheme, a.cfg.notch());
+    let mut v = vec![];
+    if notch {
+        v.push(list(t, vec![line(t, "Not on the notch", "It stays as small as it is", button(a, "towide", "Use the wide bar", |a| dock::save(a, json!({ "layout": "bottom" }))))]));
+    }
+    let mut all = vec![
+        flag(a, "barWeather", "Weather", "The sky and the degrees"),
+        flag(a, "barCpu", "Processor", "How busy it is"),
+        flag(a, "barRam", "Memory", "How much is in use"),
+        flag(a, "barVol", "Volume", "The number beside its symbol"),
+    ];
+    if a.cfg.full() {
+        all.push(flag(a, "barTitle", "Window title", "The one in front, beside your apps"));
+    }
+    v.push(list(t, all).off(notch));
+    v
 }
 fn windows(a: &App) -> Vec<El> {
     let (t, safe) = (&a.ptheme, a.cfg.safe_mode);
@@ -311,11 +336,17 @@ fn system(a: &App) -> Vec<El> {
         Up::Idle => format!("Version {v}"),
         Up::Checking => "Checking…".into(),
         Up::Latest => format!("Version {v} · up to date"),
-        Up::New(n) => format!("Version {v} · {n} is available"),
+        Up::New(..) if a.set.updating.is_some() => a.set.updating.unwrap_or("").into(),
+        Up::New(n, _) => format!("Version {v} · {n} is available"),
         Up::Error => format!("Version {v} · check failed"),
     };
-    let act = match a.set.up {
-        Up::New(_) => button(a, "uact", "Open its page", |a| a.open("https://github.com/Aeliok/nimbus-dock/releases/latest")),
+    let act = match &a.set.up {
+        Up::New(_, Some(f)) if a.set.updating.is_none_or(|s| s.starts_with("Not")) => {
+            let f = f.clone();
+            button(a, "uact", "Update now", move |a| update::go(a, f.clone()))
+        }
+        Up::New(..) if a.set.updating.is_some() => row(vec![]),
+        Up::New(..) => button(a, "uact", "Open its page", |a| a.open("https://github.com/Aeliok/nimbus-dock/releases/latest")),
         _ => button(a, "uact", "Check", check).off(a.set.up == Up::Checking),
     };
     let saved = if a.set.msg.is_empty() { "Everything you chose, in one file" } else { a.set.msg };
@@ -343,18 +374,30 @@ fn system(a: &App) -> Vec<El> {
         ]),
     ]
 }
-pub fn view(a: &App) -> El {
+pub fn view(a: &App, i: usize, ui: &Ui) -> El {
     let t = &a.ptheme;
     let mut side = vec![];
+    let marked = panel::mark(a, i, ui, "sec", "secs", &format!("sec{}", a.set.sec), true);
     for (i, (l, icon, _)) in PAGES.iter().enumerate() {
         if i == 0 || i == DOES {
             side.push(text(if i == 0 { "Look" } else { "Dock" }).size(11.0).color(t.faint).mar(if i == 0 { 2.0 } else { 10.0 }, 0.0, 3.0, 11.0));
         }
         let on = i == a.set.sec;
         let e = row(vec![ico(icon, 17.0).when(on, |e| e.color(t.accent)), text(*l).size(13.0).when(on, |e| e.bold())]).gap(11.0).h(35.0).pad(0.0, 11.0).radius(t.radius(12.0)).press(0.98).key(format!("sec{i}"));
-        let e = if on { e.bg(t.card_hi).color(t.fg) } else { e.color(t.dim).hcolor(t.fg).hbg(t.card) }.lit(glow(t));
+        let e = if on { e.bg(if marked.is_some() { NONE } else { t.card_hi }).color(t.fg) } else { e.color(t.dim).hcolor(t.fg).hbg(t.card) }.lit(glow(t));
         side.push(e.click(move |a, _| {
             panel::focus(a, None);
+            if a.set.sec != i {
+                a.set.old = a.panel.open.and_then(|w| a.wins[w].tree.clone());
+                a.set.down = if i > a.set.sec { 1.0 } else { -1.0 };
+                a.set.gen += 1;
+                let gen = a.set.gen;
+                a.after(320.0, move |a| {
+                    if a.set.gen == gen {
+                        a.set.old = None;
+                    }
+                });
+            }
             a.set.sec = i;
             a.wins.iter().for_each(|w| w.ui.scroll_set("setl", 0.0, true));
         }));
@@ -367,14 +410,25 @@ pub fn view(a: &App) -> El {
         2 => samples::color(a),
         3 => samples::icons(a),
         4 => behavior(a),
-        5 => windows(a),
-        6 => online(a),
+        5 => glance(a),
+        6 => windows(a),
+        7 => online(a),
         _ => system(a),
     });
     // room for the scroll bar, when there is one
     let long = a.wins[a.panel.open.unwrap_or(a.main_win())].ui.scroll_state("setl").1 > 2.0;
+    // one page goes up or down, and the next follows it piece by piece
+    if a.set.gen > 0 {
+        let way = (0.0, 46.0 * a.set.down, 0.97, 440.0);
+        v = v.into_iter().enumerate().map(|(j, e)| if e.enter.is_none() { e.enter(a.set.gen, j.min(7) as f32 * 32.0 + panel::WAITS).way(way) } else { e }).collect();
+    }
     let page = stack(vec![col(v).gap(8.0).pads(0.0, if long { 12.0 } else { 0.0 }, 0.0, 0.0)]).grow(1.0).scroll_y("setl");
-    row(vec![col(side).gap(3.0).w(156.0), page]).align(Al::Stretch).gap(16.0).h(412.0)
+    let t = ui.since(hash(&("setleaves", a.set.gen)), 0.0, 200.0);
+    let ghost = a.set.old.clone().filter(|_| t < 1.0).map(|o| panel::ghost(o, "setl", (0.0, -60.0 * a.set.down), 0.98, t));
+    let page = stack([page].into_iter().chain(ghost).collect()).grow(1.0).clip();
+    let under = marked.map(|r| el(Dir::Stack).w(r.w).h(r.h).bg(a.ptheme.card_hi).radius(a.ptheme.radius(12.0)).at(Some(r.y), None, None, Some(r.x)).inert(true));
+    let side = stack(under.into_iter().chain([col(side).gap(3.0)]).collect()).w(156.0).key("secs");
+    row(vec![side, page]).align(Al::Stretch).gap(16.0).h(412.0)
 }
 
 #[cfg(test)]

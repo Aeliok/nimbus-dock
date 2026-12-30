@@ -78,11 +78,6 @@ impl C {
     pub fn lab(self) -> [f32; 3] {
         lin_to_lab(to_lin(self.r), to_lin(self.g), to_lin(self.b))
     }
-    pub fn mix_lab(self, o: C, k: f32) -> C {
-        let (x, y) = (self.lab(), o.lab());
-        let v = lab_to_lin(x[0] + (y[0] - x[0]) * k, x[1] + (y[1] - x[1]) * k, x[2] + (y[2] - x[2]) * k);
-        C { r: to_srgb(v[0]), g: to_srgb(v[1]), b: to_srgb(v[2]), a: self.a + (o.a - self.a) * k }
-    }
     /// lightness, chroma, hue in degrees
     pub fn lch(self) -> (f32, f32, f32) {
         let [l, a, b] = self.lab();
@@ -103,23 +98,17 @@ pub fn oklch(l: f32, mut c: f32, h: f32) -> C {
     }
 }
 
-pub struct WallColour {
-    pub accent: C,
-    /// how light the themed surfaces are, when the picture is very dark
-    pub base: Option<f32>,
-}
 /// The wallpaper's colour, as the eye weighs it: how much of the picture a hue covers and how strong it is there.
 /// Few or faint coloured pixels give a faint colour; next to none, a plain grey. Pixels are BGRA.
-pub fn of_wallpaper(d: &[u8]) -> WallColour {
+pub fn of_wallpaper(d: &[u8]) -> C {
     let n = (d.len() / 4) as f32;
     let mut hue = [[0f32; 4]; 36]; // for each 10° of hue: weight, its direction (a, b), chroma
-    let (mut light, mut lit) = (0.0, 0.0);
+    let mut lit = 0.0;
     for p in d.chunks_exact(4) {
         let f = |v: u8| to_lin(v as f32 / 255.0);
         let [l, a, b] = lin_to_lab(f(p[2]), f(p[1]), f(p[0]));
         let c = a.hypot(b);
         let seen = ((l - 0.12) / 0.2).clamp(0.0, 1.0); // black has no say
-        light += l;
         lit += seen;
         let w = (c - 0.015) * seen; // below 0.015 it reads as grey
         if w <= 0.0 {
@@ -145,7 +134,5 @@ pub fn of_wallpaper(d: &[u8]) -> WallColour {
     let amount = best[0] / lit.max(n * 0.01);
     let known = ((amount - 0.0011) / 0.0011).clamp(0.0, 1.0);
     let c = if best[0] > 0.0 { (best[3] / best[0] * 1.15).clamp(0.075, 0.16) * known } else { 0.0 };
-    let accent = oklch(0.64, c, best[2].atan2(best[1]).to_degrees().rem_euclid(360.0));
-    // a very dark wallpaper gets darker surfaces: black when it has no colour either, as OLED themes do
-    WallColour { accent, base: (light / n < 0.3).then(|| 0.14 * (c / 0.05).min(1.0)) }
+    oklch(0.64, c, best[2].atan2(best[1]).to_degrees().rem_euclid(360.0))
 }

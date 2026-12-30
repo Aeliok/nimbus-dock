@@ -30,6 +30,7 @@ pub enum Kind {
     Pop,
     Toast,
     Switch,
+    Osd,
 }
 type HoverAct = Rc<dyn Fn(&mut App, &Ev, bool)>;
 /// what a pressed button is holding
@@ -55,11 +56,16 @@ pub struct Win {
     pub hot: R,
     /// a second place that takes the mouse
     pub band: R,
-    hot_px: [i32; 8],
+    /// the same two as they take the mouse: a bar made of islands is each of them, not what is between
+    pub areas: Vec<R>,
+    hot_px: Option<Vec<[i32; 4]>>,
     cut: bool,
     pub shown: bool,
     dirty: bool,
     ready: bool,
+    /// since when it has been waiting for its next frame (0: it isn't), and when it last had to be put back
+    since: f64,
+    mended: f64,
     pub mouse: Option<(f32, f32)>,
     hovering: Vec<(u64, R, HoverAct)>,
     held: Option<Held>,
@@ -85,7 +91,6 @@ pub struct App {
     pub theme: Theme,
     pub ptheme: Theme,
     pub seed: C,
-    pub base_l: Option<f32>,
     pub work: Work,
     pub sending: HashMap<String, Option<(String, Value)>>,
     pub wins: Vec<Win>,
@@ -115,6 +120,9 @@ pub struct App {
     pub set: settings::Set,
     pub pop: pop::Pop,
     pub toast: toast::Toasts,
+    pub osd: osd::Osd,
+    /// for the checks: the screen one is on
+    pub on_screen: Option<usize>,
     pub switch: switch::Switch,
     pub drop: drop::Over,
 }
@@ -131,9 +139,34 @@ struct In {
 thread_local! {
     static QUEUE: RefCell<VecDeque<In>> = const { RefCell::new(VecDeque::new()) };
 }
+const WM_PRESS: u32 = WM_APP + 21;
+/// the brightness of the screen of a portable PC, in w
+pub const WM_BRIGHT: u32 = WM_APP + 22;
+/// something that reads the screen asks to press a button: done by the loop, like a press of the mouse
+pub fn press_later(hwnd: isize, id: u64) {
+    unsafe {
+        let _ = PostMessageW(Some(HWND(hwnd as _)), WM_PRESS, WPARAM(id as usize), LPARAM(0));
+    }
+}
 unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let mut p = POINT { x: (l.0 & 0xFFFF) as i16 as i32, y: (l.0 >> 16 & 0xFFFF) as i16 as i32 };
-    let mut keep = false;
+    let (mut keep, mut m, mut w) = (false, m, w);
+    if m == WM_GETOBJECT {
+        if let Some(r) = uia::object(h, w, l) {
+            return r;
+        }
+    }
+    if m == WM_POWERBROADCAST && w.0 as u32 == PBT_POWERSETTINGCHANGE && l.0 != 0 {
+        let s = &*(l.0 as *const windows::Win32::System::Power::POWERBROADCAST_SETTING);
+        if s.PowerSetting == windows::Win32::System::SystemServices::GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS && s.DataLength >= 4 {
+            (m, w) = (WM_BRIGHT, WPARAM((s.Data.as_ptr() as *const u32).read_unaligned() as usize));
+        }
+    }
+    // "minimize everything" takes the dock too, and nothing would bring it back: it has no button of its own
+    if m == WM_SIZE && w.0 as u32 == SIZE_MINIMIZED && IsWindowVisible(h).as_bool() {
+        log("minimized by something else: back up");
+        let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+    }
     match m {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => return LRESULT(1),
@@ -148,7 +181,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             keep = true;
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_MOUSELEAVE | WM_CAPTURECHANGED | WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_KILLFOCUS | WM_SETFOCUS => keep = true,
-        WM_WAKE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_POWERBROADCAST | WM_QUERYENDSESSION | WM_ENDSESSION | WM_CLIPBOARDUPDATE | WM_CLOSE | WM_TIMECHANGE | startup::WM_REVEAL => keep = true,
+        WM_PRESS | WM_BRIGHT => keep = true,
+        WM_WAKE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_POWERBROADCAST | WM_QUERYENDSESSION | WM_ENDSESSION | WM_CLIPBOARDUPDATE | WM_CLOSE | WM_TIMECHANGE | WM_DWMCOMPOSITIONCHANGED | startup::WM_REVEAL => keep = true,
         _ => {}
     }
     if keep {
@@ -163,7 +197,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         });
     }
     match m {
-        WM_CLOSE | WM_WAKE => LRESULT(0),
+        WM_CLOSE | WM_WAKE | WM_PRESS => LRESULT(0),
+        WM_BRIGHT => LRESULT(1),
         WM_QUERYENDSESSION => LRESULT(1),
         _ => DefWindowProcW(h, m, w, l),
     }
@@ -174,8 +209,17 @@ pub fn make_window(ex: WINDOW_EX_STYLE, name: PCWSTR) -> Result<HWND> {
         let class = w!("NimbusWindow");
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst, lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
         RegisterClassW(&wc); // only the first time does anything
-        CreateWindowExW(ex, class, name, WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None)
+        let h = CreateWindowExW(ex, class, name, WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None)?;
+        // looking at one window on the desktop makes all the others vanish: not these
+        let yes = BOOL::from(true);
+        let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK, &yes as *const _ as *const _, size_of::<BOOL>() as u32);
+        Ok(h)
     }
+}
+/// the rectangle around all of these
+fn around(k: &[[i32; 4]]) -> [i32; 4] {
+    let (x, y) = (k.iter().map(|k| k[0]).min().unwrap_or(0), k.iter().map(|k| k[1]).min().unwrap_or(0));
+    [x, y, k.iter().map(|k| k[0] + k[2]).max().unwrap_or(0) - x, k.iter().map(|k| k[1] + k[3]).max().unwrap_or(0) - y]
 }
 fn hertz(m: HMONITOR) -> u32 {
     let name = sys::wide(&hdr::name(m));
@@ -211,8 +255,8 @@ impl App {
     pub fn new(dir: PathBuf, bench: bool) -> Result<App> {
         let cfg = Config::load(&dir);
         let main = make_window(WS_EX_TOOLWINDOW, if bench { w!("Nimbus") } else { w!("NimbusMain") })?;
-        let (seed, base_l) = (look::BLUE, None);
-        let theme = Theme::new(&cfg, seed, base_l);
+        let seed = look::BLUE;
+        let theme = Theme::new(&cfg, seed);
         Ok(App {
             ptheme: theme.panel(),
             theme,
@@ -220,11 +264,11 @@ impl App {
             dir,
             g: Rc::new(Gfx::new()?),
             seed,
-            base_l,
             work: Work::new(main),
             sending: HashMap::new(),
             wins: Vec::new(),
-            screens: screens(),
+            // none at all when signing in with the screen off or from afar: a plain one until the real one comes
+            screens: Some(screens()).filter(|s| !s.is_empty()).unwrap_or_else(|| vec![Screen { r: [0, 0, 1920, 1080], scale: 1.0, hz: 60, primary: true, hdr: None, name: String::new() }]),
             bench,
             did: Vec::new(),
             lift: 0,
@@ -246,12 +290,35 @@ impl App {
             set: Default::default(),
             pop: Default::default(),
             toast: Default::default(),
+            osd: Default::default(),
+            on_screen: None,
             switch: Default::default(),
             drop: Default::default(),
         })
     }
     pub fn now(&self) -> f64 {
         self.work.now()
+    }
+
+    /// the monitor one is working on: that of the window in front, else the one the mouse is on
+    pub fn screen_in_use(&self) -> usize {
+        if self.screens.len() < 2 {
+            return 0;
+        }
+        if self.bench {
+            return self.on_screen.unwrap_or(0);
+        }
+        let has = |r: [i32; 4], x: i32, y: i32| x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+        let find = |x: i32, y: i32| self.screens.iter().position(|s| has(s.r, x, y));
+        let front = unsafe {
+            let h = GetForegroundWindow();
+            let (mut b, mut r) = ([0u16; 64], RECT::default());
+            let n = GetClassNameW(h, &mut b) as usize;
+            let own = matches!(String::from_utf16_lossy(&b[..n]).as_str(), "" | "NimbusWindow" | "Progman" | "WorkerW" | "Shell_TrayWnd");
+            (!own && GetWindowRect(h, &mut r).is_ok()).then_some(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+        };
+        let c = self.cursor();
+        front.and_then(|p| find(p.0, p.1)).or_else(|| find(c.0, c.1)).unwrap_or(0)
     }
 
     // ------------------------------------------------------------ windows
@@ -271,11 +338,14 @@ impl App {
             z: 1.0,
             hot: R::default(),
             band: R::default(),
-            hot_px: [0; 8],
+            areas: vec![],
+            hot_px: None,
             cut: false,
             shown: false,
             dirty: true,
             ready: false,
+            since: 0.0,
+            mended: -1e9,
             mouse: None,
             hovering: Vec::new(),
             held: None,
@@ -291,7 +361,7 @@ impl App {
             return;
         }
         (w.at, w.z, w.dirty) = (at, z, true);
-        w.hot_px = [0; 8];
+        w.hot_px = None;
         if !bench {
             unsafe {
                 let _ = SetWindowPos(w.vis, Some(HWND_TOPMOST), at[0], at[1], at[2], at[3], SWP_NOACTIVATE);
@@ -308,16 +378,65 @@ impl App {
         if !on {
             w.mouse = None;
             (w.hot, w.band) = (R::default(), R::default());
+            w.areas.clear();
         }
         if !bench {
             unsafe {
+                if on {
+                    // above a game that is always on top too
+                    let _ = SetWindowPos(w.vis, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                }
                 let _ = ShowWindow(w.vis, if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
                 if !on {
                     let _ = ShowWindow(w.inp, SW_HIDE);
-                    w.hot_px = [0; 8];
+                    w.hot_px = None;
                 }
             }
         }
+    }
+    /// Another program can hide, minimize, move or lower any window, and Windows itself moves them when a screen goes to
+    /// sleep: what should be on screen is looked at now and then, and put back
+    pub fn guard(&mut self) {
+        if self.bench {
+            return;
+        }
+        let is = |h: HWND, r: [i32; 4]| unsafe {
+            let mut q = RECT::default();
+            let top = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && top && GetWindowRect(h, &mut q).is_ok() && [q.left, q.top, q.right - q.left, q.bottom - q.top] == r
+        };
+        let now = self.now();
+        for i in 0..self.wins.len() {
+            let w = &mut self.wins[i];
+            if !w.shown || w.at[2] <= 0 {
+                continue;
+            }
+            let (seen, r) = (is(w.vis, w.at), w.hot_px.as_ref().map(|k| around(k)).filter(|r| r[2] > 0 && r[3] > 0));
+            if !seen {
+                unsafe {
+                    let _ = ShowWindow(w.vis, SW_SHOWNOACTIVATE);
+                    let _ = SetWindowPos(w.vis, Some(HWND_TOPMOST), w.at[0], w.at[1], w.at[2], w.at[3], SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
+                w.dirty = true;
+            }
+            let taken = r.is_some_and(|r| !is(w.inp, r));
+            if taken {
+                w.hot_px = None;
+            }
+            if !seen || taken {
+                if now - w.mended > 60000.0 {
+                    log(&format!("{:?} was {} by something else: put back", w.kind, if seen { "covered" } else { "hidden or moved" }));
+                }
+                w.mended = now;
+                self.follow(i);
+            }
+        }
+    }
+    /// everything on the graphics card is made again
+    fn renew(&mut self) {
+        self.wins.iter_mut().for_each(|w| w.surf = None);
+        self.g.lost();
+        self.dirty();
     }
     /// large and seldom used: its memory goes back while it is out of sight
     pub fn free_win(&mut self, i: usize) {
@@ -335,27 +454,21 @@ impl App {
         let bench = self.bench;
         let w = &mut self.wins[i];
         let q = |v: f32| (v * w.z).round() as i32;
-        let px = |r: R| if w.shown { [w.at[0] + q(r.x), w.at[1] + q(r.y), q(r.w), q(r.h)] } else { [0; 4] };
-        let (h, b) = (px(w.hot), px(w.band));
-        let key = [h[0], h[1], h[2], h[3], b[0], b[1], b[2], b[3]];
-        if key == w.hot_px || bench {
+        let key: Vec<[i32; 4]> = w.areas.iter().filter(|_| w.shown).map(|r| [w.at[0] + q(r.x), w.at[1] + q(r.y), q(r.w), q(r.h)]).collect();
+        if bench || w.hot_px.as_ref() == Some(&key) {
             return;
         }
-        let two = b[2] > 0;
-        w.hot_px = key;
-        // around both, and cut to the two of them: what is between belongs to the windows below
-        let r = if two {
-            let (x, y) = (h[0].min(b[0]), h[1].min(b[1]));
-            [x, y, (h[0] + h[2]).max(b[0] + b[2]) - x, (h[1] + h[3]).max(b[1] + b[3]) - y]
-        } else {
-            h
-        };
+        // around all of them, and cut to each: what is between belongs to the windows below
+        let r = around(&key);
+        let (x, y) = (r[0], r[1]);
         unsafe {
-            if two {
-                let cut = |q: [i32; 4]| CreateRectRgn(q[0] - r[0], q[1] - r[1], q[0] - r[0] + q[2], q[1] - r[1] + q[3]);
-                let (all, other) = (cut(h), cut(b));
-                CombineRgn(Some(all), Some(all), Some(other), RGN_OR);
-                let _ = DeleteObject(other.into());
+            if key.len() > 1 {
+                let all = CreateRectRgn(0, 0, 0, 0);
+                for k in &key {
+                    let one = CreateRectRgn(k[0] - x, k[1] - y, k[0] - x + k[2], k[1] - y + k[3]);
+                    CombineRgn(Some(all), Some(all), Some(one), RGN_OR);
+                    let _ = DeleteObject(one.into());
+                }
                 SetWindowRgn(w.inp, Some(all), false); // Windows owns it now
                 w.cut = true;
             } else if std::mem::take(&mut w.cut) {
@@ -367,25 +480,34 @@ impl App {
                 let _ = SetWindowPos(w.inp, Some(HWND_TOPMOST), r[0], r[1], r[2], r[3], SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
             }
         }
+        w.hot_px = Some(key);
     }
 
     // ------------------------------------------------------------ frames
     fn needs(&self, i: usize) -> bool {
         let w = &self.wins[i];
-        w.shown && w.at[2] > 0 && (w.dirty || w.ui.moving.get() || w.ui.calm.get())
+        w.shown && w.at[2] > 0 && (w.dirty || w.ui.moving.get())
+    }
+    /// a slow wave alone asks for its next frame after a while, whatever the screen does
+    fn slowly(&mut self, i: usize) {
+        let ui = self.wins[i].ui.clone();
+        let calm = ui.calm.get();
+        if calm > 0.0 && !ui.moving.get() && !ui.waits.replace(true) {
+            self.after(calm, move |a| {
+                if let Some(w) = a.wins.get_mut(i) {
+                    w.ui.waits.set(false);
+                    w.dirty = true;
+                }
+            });
+        }
     }
     pub fn render(&mut self, i: usize) {
         let (now, g) = (self.now(), self.g.clone());
-        // a slow wave alone goes on at some 50 frames a second, in step with the screen
-        let every = {
-            let w = &self.wins[i];
-            let calm = w.ui.calm.get() && !w.ui.moving.get() && !w.dirty;
-            if calm { self.screens.get(w.screen).map_or(1, |s| (s.hz / 50).clamp(1, 4)) } else { 1 }
-        };
         let (ui, z, at) = {
             let w = &mut self.wins[i];
             w.dirty = false;
             w.ready = false;
+            w.since = 0.0;
             (w.ui.clone(), w.z, w.at)
         };
         ui.mouse.set(self.wins[i].mouse);
@@ -397,18 +519,31 @@ impl App {
         self.wins[i].tree = Some(tree.clone());
         self.wins[i].hot = hot;
         self.wins[i].band = self.bar(i).map(|b| b.band.get()).unwrap_or_default();
+        let parts = self.bar(i).and_then(|b| b.islands.get());
+        let w = &mut self.wins[i];
+        w.areas = [w.hot, w.band].into_iter().flat_map(|r| parts.filter(|p| p.0 == r).map_or(vec![r], |p| p.1.to_vec())).filter(|r| r.w > 0.0 && r.h > 0.0).collect();
         self.follow(i);
         // things move under a cursor that stays still
         if self.wins[i].held.is_none() {
             self.hover(i);
         }
         let ink = self.theme.fg;
-        let paint = |p: &Painter| tree.paint(p, &ui, ink, 1, all, false);
+        uia::keep(self, i);
+        // where the keyboard is
+        let at_key = self.panel.tabbed.filter(|_| self.panel.open == Some(i)).and_then(|id| uia::rect_of(&tree, id));
+        let (ring, q) = (self.ptheme.accent, self.ptheme.radius(11.0));
+        let paint = |p: &Painter| {
+            tree.paint(p, &ui, ink, 1, all, false);
+            if let Some(r) = at_key {
+                p.stroke(r.grow(1.0), (q, q), 2.0, ring);
+            }
+        };
         if self.bench {
             match g.snapshot(at[2] as u32, at[3] as u32, z, paint) {
                 Ok(p) => self.wins[i].last = Some(p),
                 Err(e) => log(&format!("drawing: {e}")),
             }
+            self.slowly(i);
             return dock::drawn(self, i);
         }
         let mut s = self.wins[i].surf.take();
@@ -418,7 +553,7 @@ impl App {
             }
             let s = s.as_mut().unwrap();
             g.resize(s, at[2] as u32, at[3] as u32)?;
-            g.draw(s, z, self.screens.get(self.wins[i].screen).and_then(|s| s.hdr).filter(|_| self.cfg.hdr), every, paint)
+            g.draw(s, z, self.screens.get(self.wins[i].screen).and_then(|s| s.hdr).filter(|_| self.cfg.hdr), paint)
         })();
         match r {
             Ok(()) => self.wins[i].surf = s,
@@ -426,11 +561,11 @@ impl App {
                 // the graphics card went away for a moment: start again from nothing, in a while
                 log(&format!("drawing: {e}"));
                 drop(s);
-                self.wins.iter_mut().for_each(|w| w.surf = None);
-                g.lost();
+                self.renew();
                 self.after(500.0, |a| a.dirty());
             }
         }
+        self.slowly(i);
         dock::drawn(self, i);
     }
 
@@ -438,7 +573,7 @@ impl App {
     fn ev(&self, i: usize, r: R, phase: Phase) -> Ev {
         let (x, y) = self.wins[i].mouse.unwrap_or((-1e4, -1e4));
         let k = |v: VIRTUAL_KEY| !self.bench && unsafe { GetKeyState(v.0 as i32) } < 0;
-        Ev { win: i, rect: r, x, y, phase, delta: 0.0, shift: k(VK_SHIFT) }
+        Ev { win: i, rect: r, x, y, phase, delta: 0.0, shift: k(VK_SHIFT), ctrl: k(VK_CONTROL) }
     }
     fn under<T>(&self, i: usize, f: impl FnOnce(&[(&El, u64)]) -> T) -> T {
         let w = &self.wins[i];
@@ -613,6 +748,7 @@ impl App {
                 WM_CAPTURECHANGED => self.let_go(i),
                 WM_KEYDOWN | WM_SYSKEYDOWN => crate::dock::key(self, i, e.w as u16, e.l >> 30 & 1 == 1),
                 WM_CHAR => crate::dock::typed(self, i, e.w as u16),
+                WM_PRESS => uia::press(self, i, e.w as u64),
                 WM_KILLFOCUS => crate::dock::focus(self, i, false),
                 WM_SETFOCUS => crate::dock::focus(self, i, true),
                 _ => {}
@@ -621,8 +757,14 @@ impl App {
         }
         match e.msg {
             WM_DISPLAYCHANGE | WM_DPICHANGED => self.screens_changed(),
-            WM_QUERYENDSESSION => self.tell("sessionend", json!({})),
-            WM_CLOSE | WM_ENDSESSION => self.quit |= e.msg == WM_CLOSE || e.w != 0,
+            WM_QUERYENDSESSION => self.tell("sessionend", json!({ "on": true })),
+            WM_ENDSESSION if e.w == 0 => self.tell("sessionend", json!({ "on": false })), // another program stopped the shutdown
+            WM_CLOSE | WM_ENDSESSION => self.quit = true,
+            WM_DWMCOMPOSITIONCHANGED => self.renew(), // what puts windows on screen was started again
+            WM_POWERBROADCAST if matches!(e.w as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => {
+                self.guard();
+                self.dirty();
+            }
             _ => crate::dock::system(self, e.msg, e.w),
         }
     }
@@ -638,13 +780,16 @@ impl App {
     fn screens_changed(&mut self) {
         self.new_screens(screens());
     }
-    fn new_screens(&mut self, s: Vec<Screen>) {
+    pub fn new_screens(&mut self, s: Vec<Screen>) {
         if s.is_empty() || s == self.screens {
             return;
         }
         let place = |v: &[Screen]| v.iter().map(|s| (s.r, s.scale, s.primary)).collect::<Vec<_>>();
         let moved = place(&s) != place(&self.screens);
         self.screens = s;
+        // no window belongs to a screen that is gone
+        let n = self.screens.len();
+        self.wins.iter_mut().filter(|w| w.screen >= n).for_each(|w| w.screen = 0);
         self.say_screens();
         crate::look::firefox(self);
         if moved { crate::dock::screens(self) } else { self.dirty() }
@@ -697,20 +842,31 @@ impl App {
             self.message(m);
         }
         self.run_timers();
+        if uia::just_asked() {
+            self.dirty();
+        }
     }
     pub fn run(&mut self) {
         while !self.quit {
             self.turn();
             for i in 0..self.wins.len() {
                 // the first frame of a window has nothing to wait for
-                if self.needs(i) && (self.wins[i].ready || self.wins[i].surf.is_none()) {
-                    let t = self.now();
+                let (t, w) = (self.now(), &self.wins[i]);
+                // the screen may never ask for it (the card was reset while waiting): then it is drawn anyway, and finds out
+                let late = w.since > 0.0 && t - w.since > 1000.0;
+                if self.needs(i) && (w.ready || w.surf.is_none() || late) {
                     self.render(i);
                     let t = self.now() - t;
                     self.frames = (self.frames.0 + 1, self.frames.1 + t, self.frames.2.max(t));
                 }
             }
             let wait: Vec<usize> = (0..self.wins.len()).filter(|&i| self.needs(i) && !self.wins[i].ready && self.wins[i].surf.is_some()).collect();
+            let t = self.now();
+            for &i in &wait {
+                if self.wins[i].since == 0.0 {
+                    self.wins[i].since = t;
+                }
+            }
             let handles: Vec<HANDLE> = wait.iter().filter_map(|&i| self.wins[i].surf.as_ref().map(|s| s.wait)).collect();
             let mut ms = self.work.next_timer().ceil() as u32;
             if self.bench && (0..self.wins.len()).any(|i| self.needs(i)) {

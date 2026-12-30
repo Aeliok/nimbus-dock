@@ -67,5 +67,6 @@ pub fn view(a: &App, i: usize, _ui: &Ui) -> El {
 /// a page of Windows' own settings
 pub fn win_page(a: &mut App, p: &str) {
     a.open(p);
+    pop::hide(a);
     panel::close(a, "Windows settings");
 }

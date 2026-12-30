@@ -109,6 +109,9 @@ impl Work {
             clock: std::time::Instant::now(),
         }
     }
+    pub fn window(&self) -> HWND {
+        HWND(self.post.hwnd as _)
+    }
     pub fn now(&self) -> f64 {
         self.clock.elapsed().as_secs_f64() * 1000.0
     }
@@ -151,6 +154,12 @@ impl Work {
     }
     pub fn helper_running(&self) -> bool {
         self.helper.is_some()
+    }
+    /// its end is noticed like any other, and a new one is started
+    pub fn kill_helper(&mut self) {
+        if let Some(h) = &mut self.helper {
+            let _ = h.child.kill();
+        }
     }
     /// what was waiting for an answer; `None` when an old helper's end is old news
     pub fn helper_gone(&mut self, no: u32, why: &str) -> Option<(Vec<OnReply>, f64)> {
@@ -285,11 +294,12 @@ impl App {
     }
     /// the checks may only read: whatever would change something on the PC is written down instead
     fn held_back(&mut self, cmd: &str, args: &Value) -> bool {
-        const READS: [&str; 31] = [
+        const READS: [&str; 34] = [
+            "micget", "btdevices", "updates",
             "switch", "init", "taskbar", "appbar", "appbarRemove", "osd", "dockzone", "minrects", "hotkeys", "safe", "fly", "banners", "ping", "clickwatch", "meter", "desktops", "btbattery", "findfiles", "assoc", "stats",
             "brightget", "wallget", "icon", "startapps", "volget", "outputs", "sessions", "radios", "themeget", "dndget", "nightget",
         ];
-        let act = self.bench && cmd != "notifs" && !READS.contains(&cmd);
+        let act = self.bench && cmd != "notifs" && cmd != "tasks" && !READS.contains(&cmd);
         if act {
             self.did(&format!("{cmd} {args}"));
         }
@@ -320,6 +330,20 @@ impl App {
         }
         let (e, v) = (exe.to_string(), args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         self.job(move || crate::sys::launch(&e, &v), |_, _| {});
+    }
+    pub fn open_admin(&mut self, what: &str) {
+        if self.bench {
+            return self.did(&format!("admin {what}"));
+        }
+        let w = what.to_string();
+        self.job(move || crate::sys::open_admin(&w), |_, _| {});
+    }
+    pub fn open_with(&mut self, app: &str, files: Vec<String>) {
+        if self.bench {
+            return self.did(&format!("with {app}: {}", files.join("|")));
+        }
+        let w = app.to_string();
+        self.job(move || crate::sys::open_with(&w, &files), |_, _| {});
     }
     /// a command of Windows, without its window
     pub fn exec(&mut self, exe: &str, args: &[&str]) {

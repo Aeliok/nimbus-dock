@@ -40,18 +40,18 @@ fn tile(a: &App, key: &'static str, v: &'static str, name: &str, on: bool, h: f3
 
 /// what stands behind and around the small docks
 struct Scene {
+    /// the wide bar is in three pieces
+    islands: bool,
     wall: Option<Img>,
     glass: Option<Img>,
-    art: C,
     back: C,
 }
 fn scene(a: &App, t: &Theme) -> Scene {
     let m = &a.look.mini;
     Scene {
+        islands: a.cfg.bar_islands,
         wall: m.as_ref().map(|m| m.0.clone()),
-        glass: m.as_ref().filter(|_| t.glass).map(|m| if t.light { m.2.clone() } else { m.1.clone() }),
-        // no music now: a colour that shows what it does
-        art: if a.media.now.is_some() && a.media.art.is_some() { a.media.art_c } else { rgb(0xc2557a) },
+        glass: m.as_ref().filter(|_| t.glass).map(|m| m.1[t.blur].clone()),
         back: a.seed.mix(black(1.0), 0.55),
     }
 }
@@ -68,20 +68,10 @@ impl Scene {
     }
     /// with corners of its own above and below
     fn shape2(&self, p: &Painter, t: &Theme, all: R, r: R, q2: (f32, f32)) {
-        match &self.glass {
-            Some(g) => p.through(g, all, r, q2),
-            None => p.fill_shape(r, q2, t.base),
+        if let Some(g) = &self.glass {
+            p.through(g, all, r, q2);
         }
-        if t.glass {
-            p.fill_shape(r, q2, if r.h < 24.0 { t.bar_tint } else { t.tint });
-            if t.light && !t.album {
-                p.sheen(r, q2, r.h * 0.3, white(0.14));
-            }
-        }
-        if t.album {
-            p.glow(r, q2, (r.x, r.bottom()), (r.w * 0.72, r.h * 0.96), self.art.a(0.55));
-            p.glow(r, q2, (r.right(), r.y), (r.w * 0.56, r.h * 0.98), self.art.a(0.25));
-        }
+        p.fill_shape(r, q2, if r.h < 24.0 { t.bar } else { t.base });
         if r.h >= 24.0 {
             p.stroke(r, q2, p.px(), t.edge); // panels only
         }
@@ -112,7 +102,17 @@ fn dock_at(s: &Scene, p: &Painter, t: &Theme, r: R, kind: &str, q: f32, out: f32
     let top = kind == "top";
     let y = if top { r.y - (h + 1.0) * (1.0 - out) } else { r.bottom() - (h + if kind == "bottom" { 0.0 } else { 7.0 }) * out };
     let b = rect(r.mid().0 - w / 2.0, y, w, h);
-    s.shape2(p, t, r, b, if top { (q * out, 0.0) } else if kind == "bottom" { (0.0, q * out) } else { let k = t.radius(if kind == "notch" { h / 2.0 } else { 7.0 }); (k, k) });
+    if s.islands && matches!(kind, "top" | "bottom") {
+        let q2 = if top { (0.0, 6.0) } else { (6.0, 0.0) };
+        let side = |x: f32, w: f32, own: (f32, f32)| s.shape2(p, t, r, rect(x, y, w, h), own);
+        let k = t.outer(6.0);
+        let q2 = (k.min(q2.0), k.min(q2.1));
+        side(b.x, 56.0, (q2.0, if top { q2.1 } else { q * out }));
+        side(b.mid().0 - 22.0, 44.0, q2);
+        side(b.right() - 44.0, 44.0, (q2.0, if top { q2.1 } else { q * out }));
+    } else {
+        s.shape2(p, t, r, b, if top { (q * out, 0.0) } else if kind == "bottom" { (0.0, q * out) } else { let k = t.radius(if kind == "notch" { h / 2.0 } else { 7.0 }); (k, k) });
+    }
     let cy = b.mid().1;
     let line = |x: f32, w: f32| p.fill(rect(x, cy - 1.5, w, 3.0), 1.5, t.fg);
     match kind {
@@ -175,11 +175,13 @@ fn when_pic(a: &App, how: &str) -> El {
 }
 /// a piece of the open panel over the wallpaper
 fn panel_pic(a: &App, cfg: &Config) -> El {
-    let (t, q) = (Theme::new(cfg, a.seed, a.base_l), a.ptheme.radius(11.0));
+    let (t, q) = (Theme::new(cfg, a.seed), a.ptheme.radius(11.0));
     let (s, c) = (scene(a, &t), t.panel());
     draw(move |p, r, _, _| {
         s.wall(p, r, q);
-        let b = rect(r.x + 13.0, r.y + 10.0, r.w - 26.0, r.h - 16.0);
+        // the bar, and the panel over it
+        s.shape(p, &t, r, rect(r.x + 13.0, r.bottom() - 19.0, r.w - 26.0, 12.0), t.radius(4.0));
+        let b = rect(r.x + 13.0, r.y + 9.0, r.w - 26.0, r.h - 32.0);
         s.shape(p, &t, r, b, t.radius(8.0));
         let k = rect(b.x + 6.0, b.y + 6.0, b.w * 0.42, b.h - 12.0);
         p.fill(k, c.radius(5.0), c.card_hi);
@@ -212,10 +214,10 @@ fn icons_pic(a: &App, mode: &str, z: f32) -> El {
 }
 /// the colour of the panel without what shows through it
 fn plain(t: &Theme) -> C {
-    if t.light { rgb(0xdfe5ee) } else if t.glass { rgb(0x1c1f27) } else { t.base.a(1.0) }
+    if t.glass { rgb(0x1c1f27) } else { t.base.a(1.0) }
 }
 fn controls_pic(a: &App, mode: &str) -> El {
-    let t = Theme::new(&with(a, "controls", mode), a.seed, a.base_l).panel();
+    let t = Theme::new(&with(a, "controls", mode), a.seed).panel();
     let q = a.ptheme.radius(13.0);
     draw(move |p, r, _, _| {
         p.fill(r, q, plain(&t));
@@ -288,7 +290,7 @@ fn mixer(a: &App) -> El {
     let (l, s, h) = now;
     let mine = oklch(l, s, h);
     // the two tones it gives, one on the other as in the icons
-    let (sign, plate) = duo(mine, true, t.light);
+    let (sign, plate) = signs(mine, true, t.light);
     let q = t.radius(14.0);
     let shown = draw(move |p, r, _, _| {
         p.fill(r, q, plate);
@@ -335,7 +337,7 @@ pub fn layout(a: &App) -> Vec<El> {
         "bottom" => "a thin bar across the bottom of the screen",
         _ => "a floating bar with all your apps",
     };
-    let shape = group(t, "Shape", says, 4, all(a, "layout", &c.layout, 104.0, &[("bottom", "Bar at the bottom"), ("top", "Bar on top"), ("floating", "Dock"), ("notch", "Notch")], &|v| shape_pic(a, v)));
+    let shape = group(t, "Shape", says, 4, all(a, "layout", &c.layout, if c.full() { 88.0 } else { 104.0 }, &[("bottom", "Bar at the bottom"), ("top", "Bar on top"), ("floating", "Dock"), ("notch", "Notch")], &|v| shape_pic(a, v)));
     let size = seg(t, &[("0.9", "90%"), ("1", "100%"), ("1.15", "115%"), ("1.3", "130%")], &c.scale.to_string(), true, |a, v| dock::save(a, json!({ "scale": v.parse::<f64>().unwrap_or(1.0) })));
     let mut v = vec![settings::line(t, "Size", "", size.key("seg:scale"))];
     if c.full() {
@@ -343,29 +345,48 @@ pub fn layout(a: &App) -> Vec<El> {
     }
     v.push(settings::choose(a, "corners", "Corners", "", &[("default", "Default"), ("rounded", "Rounder"), ("square", "Square")]));
     v.push(if c.full() { settings::flag(a, "barFloat", "Space around the bar", "") } else { settings::flag(a, "snapEdge", "Attached to the edge", "") });
+    if c.full() {
+        v.push(settings::flag(a, "barIslands", "Three islands", "Apps, time and controls, each on its own"));
+    }
     vec![shape, settings::list(t, v)]
 }
 pub fn theme(a: &App) -> Vec<El> {
     let (t, c) = (&a.ptheme, &a.cfg);
     let says = match c.theme.as_str() {
-        "nimbus" => "one even color",
-        "glass" => "smoky grey, with a hint of the wallpaper",
-        _ => "the wallpaper, blurred and lightened",
+        "nimbus" => "true black, dark on OLED screens",
+        "white" => "white, with dark words",
+        _ => "the wallpaper shows through, blurred",
     };
-    let theme = group(t, "Style", says, 3, all(a, "theme", &c.theme, 100.0, &[("nimbus", "Nimbus"), ("glass", "Dark glass"), ("glasslight", "Light glass")], &|v| panel_pic(a, &with(a, "theme", v))));
-    let says = match c.material.as_str() {
-        "solid" => "full, the easiest to read",
-        "smoked" => "what is behind shows through",
-        _ => "it glows with the cover of the song",
-    };
-    vec![theme, group(t, "Background", says, 3, all(a, "material", &c.material, 100.0, &[("solid", "Solid"), ("smoked", "See-through"), ("album", "Album cover")], &|v| panel_pic(a, &with(a, "material", v))))]
+    let glass = c.theme == "glass";
+    let h = if glass { 76.0 } else { 100.0 }; // all of it in sight, without scrolling
+    let mut v = vec![group(t, "Style", says, 3, all(a, "theme", &c.theme, h, &[("nimbus", "Black"), ("white", "White"), ("glass", "See-through")], &|v| panel_pic(a, &with(a, "theme", v))))];
+    if glass {
+        let kinds = look::BLURS.map(|b| (b.id, b.name));
+        v.push(group(t, "Blur", look::BLURS[look::blur_of(c)].says, 3, all(a, "blur", &c.blur, h, &kinds, &|v| panel_pic(a, &with(a, "blur", v)))));
+    }
+    let (key, now) = if glass { ("glassTransparency", c.glass_transparency) } else { ("transparency", c.transparency) };
+    let bar = slider(t, "clear", now, false, None, move |a, v, ph| {
+        let v = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        if ph == Phase::Up {
+            let now = if glass { a.cfg.glass_transparency } else { a.cfg.transparency };
+            return dock::save(a, json!({ key: (now as f64 * 100.0).round() / 100.0 }));
+        }
+        // seen at once, written down when it is let go
+        if glass { a.cfg.glass_transparency = v } else { a.cfg.transparency = v }
+        a.theme = Theme::new(&a.cfg, a.seed);
+        a.ptheme = a.theme.panel();
+        a.dirty();
+    });
+    let body = row(vec![bar.named("Transparency").w(210.0), text(format!("{:.0}%", now * 100.0)).size(11.5).bold().end().w(38.0)]).gap(8.0);
+    v.push(settings::list(t, vec![settings::line(t, "Transparency", if glass { "How much of the wallpaper is seen" } else { "Of the bar; the panels stay easy to read" }, body)]));
+    v
 }
-/// which colour, then what takes it: three switches that don't touch each other
+/// which colour, then what takes it: two switches that don't touch each other
 pub fn color(a: &App) -> Vec<El> {
     let (t, c) = (&a.ptheme, &a.cfg);
     let says = match c.accent.as_str() {
         "wallpaper" => "It changes when the wallpaper does",
-        "own" => if t.light { "Its light tone is the base, the dark one draws icons and buttons" } else { "Its dark tone is the base, the light one draws icons and buttons" },
+        "own" => if t.light { "The light tone goes under the icons, the dark one draws them" } else { "The dark tone goes under the icons, the light one draws them" },
         _ => "",
     };
     let from = seg(t, &[("wallpaper", "From the wallpaper"), ("own", "My color"), ("blue", "Blue")], &c.accent, true, |a, v| {
@@ -387,7 +408,7 @@ pub fn color(a: &App) -> Vec<El> {
     vec![
         settings::list(t, first),
         settings::head("Use it on"),
-        settings::list(t, vec![takes("iconTheme", &c.icon_theme, "App icons"), takes("controls", &c.controls, "Buttons and sliders"), settings::flag(a, "barColor", "Bar and panels", "")]),
+        settings::list(t, vec![takes("iconTheme", &c.icon_theme, "App icons"), takes("controls", &c.controls, "Buttons and sliders")]),
     ]
 }
 pub fn icons(a: &App) -> Vec<El> {

@@ -1,4 +1,4 @@
-//! The wallpaper: its colour becomes the accent, its blurred picture stands behind the glass themes
+//! The wallpaper: its colour becomes the accent, its blurred picture stands behind the see-through theme
 use crate::app::App;
 use crate::color::*;
 use crate::gfx::*;
@@ -16,9 +16,37 @@ pub struct Look {
     /// and what the glass was made of
     glass_of: String,
     pub glass: Option<Img>,
-    /// small, for the samples in the settings: the wallpaper, behind dark glass, behind light glass
-    pub mini: Option<(Img, Img, Img)>,
+    /// small, for the samples in the settings: the wallpaper, then behind each blur
+    pub mini: Option<(Img, [Img; 3])>,
     mini_of: String,
+}
+/// A way to let the wallpaper through
+pub struct Blur {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub says: &'static str,
+    /// how soft (on a picture 960 wide), how strong the colours, how bright the bright parts may be
+    soft: f32,
+    colors: f32,
+    bright: f32,
+    /// what goes over it, and how much of it at least and at most transparent
+    pub shade: (C, f32, f32),
+}
+pub const BLURS: [Blur; 3] = [
+    Blur { id: "mica", name: "Mica", says: "dark, with a hint of the wallpaper", soft: 26.0, colors: 1.1, bright: 0.34, shade: (rgb(0x17191a), 0.94, 0.5) },
+    Blur { id: "clear", name: "Clear", says: "the wallpaper in full color", soft: 9.0, colors: 1.35, bright: 0.44, shade: (rgb(0x0a0c0c), 0.6, 0.0) },
+    Blur { id: "frost", name: "Frosted", says: "a grey veil over soft shapes", soft: 15.0, colors: 0.95, bright: 0.42, shade: (rgb(0x2a2d2e), 0.85, 0.2) },
+];
+pub fn blur_of(c: &crate::config::Config) -> usize {
+    BLURS.iter().position(|b| b.id == c.blur).unwrap_or(0)
+}
+/// the wallpaper behind the dock. Bright ones are turned down, so that white words can be read on any
+fn behind(p: &crate::gfx::Pic, b: &Blur) -> crate::gfx::Pic {
+    let q = images::blur(p, b.soft * p.w as f32 / 960.0, b.colors, 1.0);
+    let mut l: Vec<u8> = q.px.chunks_exact(4).step_by(7).map(|c| (0.0722 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.2126 * c[2] as f32) as u8).collect();
+    l.sort_unstable();
+    let top = l.get(l.len() * 97 / 100).copied().unwrap_or(0) as f32 / 255.0;
+    if top <= b.bright { q } else { images::blur(&q, 0.1, 1.0, b.bright / top) }
 }
 pub const BLUE: C = rgb(0x2f7bff);
 
@@ -35,8 +63,8 @@ fn fixed(c: &crate::config::Config) -> Option<C> {
 }
 /// how the icons of the apps are drawn; none: as they are
 pub fn style(c: &crate::config::Config, mode: &str, seed: C) -> Option<Style> {
-    let light = c.theme == "glasslight";
-    let (ink, plate) = crate::theme::duo(seed, c.accent == "own", light);
+    let light = c.theme == "white";
+    let (ink, plate) = crate::theme::signs(seed, c.accent == "own", light);
     let of = |c: C| if mode == "themed" { c.to_hex() } else { String::new() };
     (mode != "original").then(|| Style { mode: mode.into(), ink: of(ink), plate: of(plate), light, square: c.corners == "square" })
 }
@@ -44,7 +72,7 @@ pub fn style(c: &crate::config::Config, mode: &str, seed: C) -> Option<Style> {
 pub fn retheme(a: &mut App) {
     let style = style(&a.cfg, &a.cfg.icon_theme, a.seed);
     a.icons.restyle(style);
-    a.theme = Theme::new(&a.cfg, a.seed, a.base_l);
+    a.theme = Theme::new(&a.cfg, a.seed);
     a.ptheme = a.theme.panel();
     firefox(a);
     a.dirty();
@@ -73,12 +101,12 @@ pub fn minis(a: &mut App) {
         a.job(
             move || {
                 let p = images::read(&std::fs::read(&p).ok()?, 320, 0)?;
-                let (dark, light) = (images::blur(&p, 2.0, 1.2, 0.5), images::blur(&p, 3.0, 1.5, 1.08));
-                Some((p, dark, light))
+                let all = BLURS.map(|b| behind(&p, &b));
+                Some((p, all))
             },
             move |a, r| {
-                let Some((p, d, l)) = r else { return };
-                a.look.mini = Some((Rc::new(p), Rc::new(d), Rc::new(l)));
+                let Some((p, all)) = r else { return };
+                a.look.mini = Some((Rc::new(p), all.map(Rc::new)));
                 a.look.mini_of = key;
                 a.dirty();
             },
@@ -87,12 +115,12 @@ pub fn minis(a: &mut App) {
 }
 /// the wallpaper may have changed: a slideshow, another program, the settings
 pub fn refresh(a: &mut App) {
-    if let Some(c) = fixed(&a.cfg).filter(|c| a.seed != *c || a.base_l.is_some()) {
-        (a.seed, a.base_l) = (c, None);
+    if let Some(c) = fixed(&a.cfg).filter(|c| a.seed != *c) {
+        a.seed = c;
         a.look.wall.clear();
         retheme(a);
     }
-    let glass = a.cfg.theme != "nimbus";
+    let glass = a.cfg.theme == "glass";
     if a.cfg.accent != "wallpaper" && !glass {
         a.look.glass = None;
         a.look.glass_of.clear();
@@ -100,9 +128,9 @@ pub fn refresh(a: &mut App) {
     }
     a.ask("wallget", json!({}), move |a, r| {
         let Some(p) = wall_file(r.ok().as_ref().and_then(|v| v.as_str())) else { return };
-        let light = a.cfg.theme == "glasslight";
         let key = stamp(&p);
-        let gkey = format!("{key}|{light}");
+        let kind = blur_of(&a.cfg);
+        let gkey = format!("{key}|{kind}");
         let (want_c, want_g) = (a.cfg.accent == "wallpaper" && a.look.wall != key, glass && a.look.glass_of != gkey);
         if !want_c && !want_g {
             return;
@@ -111,14 +139,14 @@ pub fn refresh(a: &mut App) {
             move || {
                 let bytes = std::fs::read(&p).ok()?;
                 let c = if want_c { images::read(&bytes, 160, 0).map(|p| of_wallpaper(&p.px)) } else { None };
-                let g = if want_g { images::read(&bytes, 960, 0).map(|p| if light { images::blur(&p, 6.6, 1.5, 1.08) } else { images::blur(&p, 6.0, 1.2, 0.5) }) } else { None };
+                let g = if want_g { images::read(&bytes, 960, 0).map(|p| behind(&p, &BLURS[kind])) } else { None };
                 Some((c, g))
             },
             move |a, r| {
                 let Some((c, g)) = r else { return };
                 if let Some(c) = c {
                     a.look.wall = key;
-                    (a.seed, a.base_l) = (c.accent, c.base);
+                    a.seed = c;
                     retheme(a);
                 }
                 if let Some(g) = g {
@@ -152,7 +180,7 @@ fn palette(t: &Theme, seed: C, hdr: bool) -> String {
         format!("rgb({} {} {} / {:.3})", q(c.r), q(c.g), q(c.b), c.a.clamp(0.0, 1.0))
     };
     // a window of Firefox is never see-through
-    let base = if t.light { t.float.mix(t.tint, 0.5) } else if t.glass { t.tint } else { t.base }.a(1.0);
+    let base = t.base.a(1.0);
     let all = [
         ("tone", t.accent),
         ("tone-hi", t.accent.mix(t.fg, 0.25)),
@@ -198,15 +226,28 @@ pub fn firefox(a: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// white words on the see-through dock, over the brightest wallpaper there can be and as clear as it goes
+    #[test]
+    fn words_can_be_read_on_any_wallpaper() {
+        let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        for b in &BLURS {
+            let p = crate::gfx::Pic { w: 64, h: 36, px: vec![255; 64 * 36 * 4] };
+            let q = behind(&p, b);
+            let (s, _, least) = b.shade;
+            let l = lin(q.px[0] as f32 / 255.0 * (1.0 - least) + s.r * least);
+            let k = 1.05 / (l + 0.05);
+            assert!(k >= 4.5, "{}: {k}", b.id);
+        }
+    }
     #[test]
     fn firefox_gets_solid_surfaces() {
-        for theme in ["nimbus", "glass", "glasslight"] {
-            for material in ["solid", "smoked", "album"] {
-                let c = crate::config::Config::checked(json!({ "theme": theme, "material": material }).as_object().unwrap().clone());
-                let s = palette(&Theme::new(&c, rgb(0xc163b9), Some(0.14)), rgb(0xc163b9), material == "album");
+        for theme in ["nimbus", "glass", "white"] {
+            for clear in [0.0, 0.5, 1.0] {
+                let c = crate::config::Config::checked(json!({ "theme": theme, "transparency": clear, "glassTransparency": clear }).as_object().unwrap().clone());
+                let s = palette(&Theme::new(&c, rgb(0xc163b9)), rgb(0xc163b9), clear == 0.5);
                 for n in ["base", "float", "raise"] {
                     let l = s.lines().find(|l| l.contains(&format!("--nb-{n}:"))).unwrap();
-                    assert!(l.contains("/ 1.000)"), "{theme} {material}: {l}");
+                    assert!(l.contains("/ 1.000)"), "{theme} {clear}: {l}");
                 }
             }
         }

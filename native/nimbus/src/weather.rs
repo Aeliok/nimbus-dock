@@ -118,6 +118,13 @@ pub fn load(a: &mut App, force: bool) {
 fn deg(v: f64) -> String {
     format!("{:.0}°", v.round() + 0.0)
 }
+/// for the bar: the symbol and the degrees
+pub fn small(a: &App) -> (El, String) {
+    match &a.wx.data {
+        Some(d) => (icon(&a.theme, d.code, d.day, 16.0), deg(d.t)),
+        None => (ico("cloud", 16.0).color(a.theme.dim), "\u{2013}".into()),
+    }
+}
 /// for Home: the symbol, what it's like now, the day's highest and lowest
 pub fn brief(a: &App) -> (El, El, String) {
     let t = &a.ptheme;
@@ -134,6 +141,33 @@ fn from_now(d: &Data, now: f64) -> usize {
     let (h, m) = (s.rem_euclid(86400) / 3600, s.rem_euclid(3600) / 60);
     let at = format!("{:04}-{:02}-{:02}T{h:02}:{m:02}", w.y, w.m, w.d);
     d.hours.iter().position(|x| x.at > at).unwrap_or(d.hours.len()).saturating_sub(1)
+}
+/// the island of the weather: now, the next hours, the next days
+pub fn glance(a: &App) -> El {
+    let t = &a.ptheme;
+    let Some(d) = &a.wx.data else {
+        return empty(t, None, &if a.wx.err.is_empty() { "Loading weather…".into() } else { format!("Weather unavailable: {}", a.wx.err) }).h(120.0);
+    };
+    let now = row(vec![
+        icon(t, d.code, d.day, 44.0),
+        text(deg(d.t)).size(38.0).weight(300).lh(1.0).spacing(-1.5),
+        col(vec![text(wmo(d.code, d.day).1).size(12.5).bold().end(), sub(t, format!("High {} · Low {}", deg(d.days[0].hi), deg(d.days[0].lo))).end(), sub(t, format!("Feels like {}", deg(d.feels))).end()]).grow(1.0),
+    ])
+    .gap(12.0);
+    let hours = d.hours.iter().skip(from_now(d, now_ms())).step_by(2).take(6).enumerate().map(|(k, h)| {
+        let mut c = col(vec![text(if k == 0 { "Now" } else { h.at.get(11..16).unwrap_or("") }).size(10.5).color(t.dim), icon(t, h.code, h.day, 20.0), text(deg(h.t)).size(12.0).bold()]).gap(6.0).grow(1.0);
+        c.align = Al::Center;
+        c
+    });
+    let days = d.days.iter().skip(1).take(3).enumerate().map(|(i, x)| {
+        let n = |r: std::ops::Range<usize>| x.date.get(r).and_then(|s| s.parse().ok()).unwrap_or(1);
+        let name = if i == 0 { "Tomorrow" } else { DAYS[(day_number(n(0..4), n(5..7), n(8..10)) + 4).rem_euclid(7) as usize] };
+        row(vec![text(name).size(12.0).grow(1.0), icon(t, x.code, true, 17.0), text(deg(x.lo)).size(12.0).color(t.dim).end().w(30.0), text(deg(x.hi)).size(12.0).bold().end().w(30.0)]).gap(8.0)
+    });
+    col(vec![now, row(hours.collect()).pad(10.0, 4.0).radius(t.radius(14.0)).bg(t.card), col(days.collect()).gap(7.0).pad(0.0, 4.0)]).gap(12.0)
+}
+pub fn place(a: &App) -> String {
+    a.wx.data.as_ref().map_or("Weather".into(), |d| d.place.clone())
 }
 pub fn view(a: &App) -> El {
     let t = &a.ptheme;

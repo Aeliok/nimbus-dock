@@ -500,6 +500,9 @@ pub fn styled(im: &Pic, st: &Style) -> Option<Pic> {
     // the symbol, larger, in the middle: smooth between its pixels
     let (ox, oy) = ((N as f32 - bw * k) / 2.0, (N as f32 - bh * k) / 2.0);
     // dark parts are fainter; with dark ink, the light ones. One of nearly one tone stays full
+    // where a dark picture is a full disc or square (Steam), its ground is as good as the plate: what is drawn on it has to stand out
+    let filled = s.a.iter().filter(|v| **v > 128.0).count() as f32 / (bw * bh) > 0.74;
+    let least = if filled && !st.light { 0.08 } else { 0.32 };
     let shade = |j: usize| s.tone.as_ref().map_or(1.0, |(l, lo, hi)| {
         let far = if st.light { l[j] - lo } else { hi - l[j] } / (hi - lo).max(0.45);
         let k = (1.0 - far).clamp(0.0, 1.0);
@@ -508,7 +511,7 @@ pub fn styled(im: &Pic, st: &Style) -> Option<Pic> {
         }
         // two tones and little in between: a part is light, or it is dark
         let k = ((k - 0.34) / 0.2).clamp(0.0, 1.0);
-        0.3 + 0.7 * k * k * (3.0 - 2.0 * k)
+        least + (1.0 - least) * k * k * (3.0 - 2.0 * k)
     });
     let get = |x: isize, y: isize| {
         let inside = x >= s.b[0] as isize && x <= s.b[2] as isize && y >= s.b[1] as isize && y <= s.b[3] as isize;
@@ -620,7 +623,10 @@ mod tests {
         let (w, h) = (cols * (size * 5 + 30), icons.len().div_ceil(cols) * (size + 6));
         let mut out = Pic { w: w as u32, h: h as u32, px: [28u8, 24, 22, 255].repeat(w * h) };
         for (i, p) in icons.iter().enumerate() {
-            let st = |m: &str, light: bool| Style { mode: m.into(), ink: if light { "#2b5fc0" } else { "#8fb4ff" }.into(), plate: if light { "#d5e2fb" } else { "#1b3260" }.into(), light, square: false };
+            let st = |m: &str, light: bool| {
+                let (ink, plate) = crate::theme::signs(C::hex("#ba0133").unwrap(), true, light);
+                Style { mode: m.into(), ink: ink.to_hex(), plate: plate.to_hex(), light, square: false }
+            };
             let v = [None, Some(st("themed", false)), Some(st("themed", true)), Some(st("glyph", false)), Some(st("outline", false))];
             for (k, s) in v.into_iter().enumerate() {
                 let Some(q) = (match s { Some(s) => styled(p, &s), None => Some(resample(p, 128)) }) else { continue };
@@ -635,6 +641,18 @@ mod tests {
             }
         }
         std::fs::write(std::env::var("NIMBUS_SHEET").unwrap(), png(&out)).unwrap();
+    }
+    #[test]
+    fn signs_stand_out_on_their_plates() {
+        let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let lum = |c: C| 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+        for (h, own, light) in (0..24).flat_map(|h| [(h, true, true), (h, true, false), (h, false, true), (h, false, false)]) {
+            for l in [0.5, 0.68, 0.86] {
+                let (a, b) = crate::theme::signs(crate::color::oklch(l, 0.17, h as f32 * 15.0), own, light);
+                let (x, y) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+                assert!((x + 0.05) / (y + 0.05) > 7.0, "{h} {own} {light} {l}: {}", (x + 0.05) / (y + 0.05));
+            }
+        }
     }
     #[test]
     fn distance_from_the_border() {

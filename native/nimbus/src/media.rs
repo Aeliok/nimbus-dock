@@ -17,6 +17,8 @@ pub struct Media {
     pub artist: String,
     pub album: String,
     pub app: String,
+    /// its file, or the folder of its package, when Windows knows it
+    pub program: String,
     pub pos: f64,
     pub dur: f64,
     pub playing: bool,
@@ -36,6 +38,8 @@ pub struct State {
     thumb: String,
     /// the one that is shown
     pub art: Option<Img>,
+    /// blurred, for behind the song in the bar: the one before and this one
+    soft: [Option<Img>; 2],
     /// the one the player gives, and the large one found on the web
     given: Option<(Img, C)>,
     large: Option<(Img, C)>,
@@ -55,7 +59,7 @@ pub struct State {
 const PLAIN: C = rgba(60, 60, 70, 1.0);
 impl Default for State {
     fn default() -> Self {
-        State { now: None, at: 0.0, real: None, back: 0, thumb: String::new(), art: None, given: None, large: None, asked: String::new(), known: Vec::new(), art_c: PLAIN, lyrics: Vec::new(), lyrics_key: String::new(), last: None, meter: false, lv: [0.0; 4], seek: None, checked: 0.0 }
+        State { now: None, at: 0.0, real: None, back: 0, thumb: String::new(), art: None, soft: [None, None], given: None, large: None, asked: String::new(), known: Vec::new(), art_c: PLAIN, lyrics: Vec::new(), lyrics_key: String::new(), last: None, meter: false, lv: [0.0; 4], seek: None, checked: 0.0 }
     }
 }
 
@@ -67,11 +71,11 @@ pub fn changed(a: &mut App, d: Value) {
     a.work.cancel(&mut back);
     a.media.back = 0;
     if !d.is_object() {
-        let (meter, known) = (a.media.meter, std::mem::take(&mut a.media.known));
-        a.media = State { last: Some(String::new()), meter, known, ..Default::default() };
-        if a.pop.key == "music" {
-            pop::hide(a);
-        }
+        // the blurred cover stays for as long as the song takes to go
+        let (meter, known, soft) = (a.media.meter, std::mem::take(&mut a.media.known), std::mem::take(&mut a.media.soft));
+        a.media = State { last: Some(String::new()), meter, known, soft, ..Default::default() };
+        island::player(a, false);
+        island::playing(a);
         return check_meter(a);
     }
     let m = Media {
@@ -80,12 +84,16 @@ pub fn changed(a: &mut App, d: Value) {
         artist: s("artist"),
         album: s("album"),
         app: s("app"),
+        program: s("program"),
         pos: d["position"].as_f64().unwrap_or(0.0),
         dur: d["duration"].as_f64().unwrap_or(0.0),
         playing: d["playing"] == true,
         shuffle: d["shuffle"] == true,
         repeat: d["repeat"].as_str().is_some_and(|r| r != "None"),
     };
+    if a.media.now.as_ref().is_none_or(|o| o.app != m.app) {
+        sysctl::sessions(a); // how loud it is
+    }
     let same = a.media.now.as_ref().is_some_and(|o| o.key == m.key);
     // the cover comes only when it changes
     let thumb = match d.get("thumb") {
@@ -123,6 +131,7 @@ pub fn changed(a: &mut App, d: Value) {
         }
     }
     island::track(a, new);
+    island::playing(a);
     if m.key != a.media.lyrics_key {
         a.media.lyrics_key = m.key.clone();
         a.media.lyrics.clear();
@@ -138,8 +147,160 @@ pub fn changed(a: &mut App, d: Value) {
 fn dress(a: &mut App) {
     let m = &mut a.media;
     (m.art, m.art_c) = m.large.clone().or(m.given.clone()).map_or((None, PLAIN), |(p, c)| (Some(p), c));
+    match a.media.art.clone() {
+        None => softer(a, None),
+        Some(p) => {
+            let q = (*p).clone();
+            a.job(
+                move || {
+                    let q = images::blur(&images::resample(&q, 160), 9.0, 1.35, 1.0);
+                    // bright ones are turned down: words stand on it
+                    let mut l: Vec<u8> = q.px.chunks_exact(4).step_by(5).map(|c| (0.0722 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.2126 * c[2] as f32) as u8).collect();
+                    l.sort_unstable();
+                    let top = l.get(l.len() * 9 / 10).copied().unwrap_or(0) as f32 / 255.0;
+                    if top > 0.6 { images::blur(&q, 0.1, 1.0, 0.6 / top) } else { q }
+                },
+                move |a, q| {
+                    if a.media.art.as_ref().is_some_and(|x| Rc::ptr_eq(x, &p)) {
+                        softer(a, Some(Rc::new(q)));
+                    }
+                },
+            );
+        }
+    }
     island::track(a, false);
     a.dirty();
+}
+fn softer(a: &mut App, p: Option<Img>) {
+    let old = a.media.soft[1].take();
+    if old.is_some() || p.is_some() {
+        a.media.soft = [old, p];
+        a.dirty();
+    }
+}
+/// the song stands on its blurred cover now
+pub fn covered(a: &App) -> bool {
+    a.media.soft[1].is_some()
+}
+/// the blurred cover, laid over `whole` and seen in `r`; the next one comes over it
+fn soft(a: &App, ui: &Ui) -> Option<impl Fn(&Painter, R, R) + 'static> {
+    let [old, new] = a.media.soft.clone();
+    if old.is_none() && new.is_none() {
+        return None;
+    }
+    let id = new.as_ref().or(old.as_ref()).map_or(0, |p| Rc::as_ptr(p) as usize);
+    let come = Ease::Glide.at(ui.since(hash(&("soft", id, new.is_some())), 0.0, 700.0));
+    // white words on a dark veil, dark ones on a light one
+    let veil = if a.theme.light { white(0.66) } else { black(0.36) };
+    Some(move |p: &Painter, whole: R, r: R| {
+        let one = |q: &Option<Img>, k: f32| if let Some(q) = q.as_ref().filter(|_| k > 0.0) {
+            p.faded(k, || {
+                p.through(q, whole, r, (0.0, 0.0));
+                p.fill(r, 0.0, veil);
+            })
+        };
+        one(&old, if new.is_some() { 1.0 } else { 1.0 - come });
+        one(&new, come);
+    })
+}
+/// The notch wears it in its middle: towards both ends it melts into the colour of the notch. `on`: the song is told there
+pub fn worn(a: &App, ui: &Ui, on: bool) -> Option<El> {
+    let k = ui.to("worn", on as u8 as f32, 420.0, Ease::Linear);
+    let soft = soft(a, ui).filter(|_| k > 0.0)?;
+    let e = draw(move |p, r, _, _| {
+        let e = (r.w * 0.34).min(150.0);
+        let pts = [(r.x + 8.0, 0.0), (r.x + e, 1.0), (r.right() - e, 1.0), (r.right() - 8.0, 0.0)];
+        p.faded(k, || p.mask(r, true, &pts, || soft(p, r, r)))
+    });
+    Some(e.at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert(true))
+}
+/// how far the picture reaches out of the bar while only the keys are out
+const REACH: f32 = 84.0;
+/// The cover is one picture through the bar and what grows out of it. In the bar it melts away at the ends of the song's
+/// place; further out it takes the whole shape; and as the player opens it comes into focus, there where nothing is written.
+#[derive(Clone, Copy)]
+pub struct Spread {
+    pub top: bool,
+    /// how wide the song's place is, and how high the bar
+    pub place: (f32, f32),
+    /// how large is what has grown
+    pub out: (f32, f32),
+    /// how much of the player is there
+    pub open: f32,
+}
+impl Spread {
+    /// where the whole picture is: from the line between the two, and from the middle
+    fn whole(&self) -> R {
+        let (w, (uw, uh), deep) = (self.place.0.max(self.out.0), self.out, self.place.1);
+        let k = self.open * self.open * (3.0 - 2.0 * self.open);
+        let mix = |a: f32, b: f32| a + (b - a) * k;
+        if self.top {
+            rect(-w / 2.0, -deep, w, mix(REACH, uw * 0.8) + deep)
+        } else {
+            let far = uh.max(REACH);
+            rect(-w / 2.0, -far, w, mix(REACH + deep, uw * 0.8))
+        }
+    }
+}
+fn at_line(whole: R, r: R, line: f32) -> R {
+    rect(r.mid().0 + whole.x, line + whole.y, whole.w, whole.h)
+}
+/// the ends of the song's place
+fn ends(p: &Painter, r: R, wide: f32, f: impl FnOnce()) {
+    let (x0, x1, e) = (r.mid().0 - wide / 2.0, r.mid().0 + wide / 2.0, 44.0_f32.min(wide / 3.0));
+    p.mask(rect(x0, r.y, wide, r.h), true, &[(x0, 0.0), (x0 + e, 1.0), (x1 - e, 1.0), (x1, 0.0)], f)
+}
+/// in the bar
+pub fn behind_song(a: &App, ui: &Ui, s: Spread) -> Option<El> {
+    let soft = soft(a, ui)?;
+    let e = draw(move |p, r, _, _| {
+        let whole = at_line(s.whole(), r, if s.top { r.bottom() } else { r.y });
+        ends(p, r, s.place.0, || soft(p, whole, r));
+    });
+    Some(e.at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert(true))
+}
+/// in what has grown out of it
+pub fn behind_out(a: &App, ui: &Ui, s: Spread) -> Option<El> {
+    let (soft, art) = (soft(a, ui), a.media.art.clone());
+    if soft.is_none() && art.is_none() {
+        return (s.open > 0.0).then(|| ground(&a.theme).opacity(s.open));
+    }
+    let (light, base) = (a.theme.light, a.theme.base.a(1.0));
+    let e = draw(move |p, r, _, _| {
+        let line = if s.top { r.y } else { r.bottom() };
+        let whole = at_line(s.whole(), r, line);
+        if let Some(soft) = &soft {
+            ends(p, r, s.place.0, || soft(p, whole, r));
+            // not beside the wave, which has the colour of the bar
+            let (near, far) = if s.top { (line + 10.0, line + 64.0) } else { (line - 10.0, line - 64.0) };
+            let pts = if s.top { [(near, 0.0), (far, 1.0)] } else { [(far, 1.0), (near, 0.0)] };
+            p.mask(r, false, &pts, || soft(p, whole, r));
+        }
+        if s.open <= 0.0 {
+            return;
+        }
+        // into focus; the words begin where it has gone back to the blurred one
+        let h = (r.w * 0.8).min(r.h);
+        let (from, to) = if light { (0.18, 0.54) } else { (0.42, 0.96) };
+        let (y0, y1) = (r.y + h * from, r.y + h * to);
+        if let Some(art) = &art {
+            let begin = if s.top { vec![(r.y, 0.0), (r.y + 46.0_f32.min(h * from * 0.9), 1.0)] } else { vec![(r.y, 1.0)] };
+            let pts: Vec<_> = begin.into_iter().chain([(y0, 1.0), (y1, 0.0)]).collect();
+            p.faded(s.open, || p.mask(r, false, &pts, || p.through(art, whole, r, (0.0, 0.0))));
+        }
+        // the lower part is dimmed for the words, but not where it turns into the bar
+        let (low, none) = (base.a(s.open * if light { 0.7 } else { 0.62 }), (0.0, 0.0));
+        if !s.top {
+            p.gradient(rect(r.x, r.y, r.w, 60.0), none, black(0.34 * s.open), black(0.0), false);
+        }
+        let y0 = r.y + h * if light { 0.1 } else { 0.26 };
+        let dim = || {
+            p.gradient(rect(r.x, y0, r.w, y1 - y0), none, base.a(0.0), low, false);
+            p.fill(rect(r.x, y1, r.w, r.bottom() - y1), 0.0, low);
+        };
+        if s.top { dim() } else { p.mask(r, false, &[(line - 60.0, 1.0), (line, 0.0)], dim) }
+    });
+    Some(e.at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert(true))
 }
 /// the same cover, large (covers.rs)
 fn find_cover(a: &mut App, m: &Media) {
@@ -257,9 +418,49 @@ pub fn press(a: &mut App, action: &str) {
         if let Some((m, at)) = a.media.real.clone() {
             (a.media.now, a.media.at) = (Some(m), at);
         }
+        island::playing(a);
         a.dirty();
     });
+    island::playing(a);
     a.dirty();
+}
+/// this program is the one that plays
+fn plays(m: &Media, exe: &str) -> bool {
+    let (exe, p, id) = (exe.to_lowercase(), m.program.to_lowercase(), m.app.to_lowercase());
+    let s = stem(&exe);
+    if s.is_empty() {
+        return false;
+    }
+    let by_file = !p.is_empty() && (exe == p || exe.strip_prefix(&p).is_some_and(|r| r.starts_with('\\')) || p.ends_with(".exe") && stem(&p) == s);
+    by_file || !id.is_empty() && (stem(&id) == s || s.len() > 3 && id.contains(&s) || notes::pretty(&m.app).to_lowercase() == s)
+}
+/// what plays, in the mixer. Never the volume of everything in its place
+pub fn sound(a: &App) -> Option<&sysctl::Session> {
+    let m = a.media.now.as_ref()?;
+    a.sys.sessions.iter().find(|s| plays(m, &s.exe))
+}
+pub fn set_volume(a: &mut App, v: f32) {
+    let Some(m) = a.media.now.clone() else { return };
+    let all: Vec<(i64, bool)> = a.sys.sessions.iter().filter(|s| plays(&m, &s.exe)).map(|s| (s.pid, s.mute)).collect();
+    for (pid, mute) in all {
+        if mute && v > 0.0 {
+            sysctl::app_mute(a, pid);
+        }
+        sysctl::set_app_volume(a, pid, v);
+    }
+    a.dirty();
+}
+pub fn mute(a: &mut App) {
+    let (Some(m), Some(to)) = (a.media.now.clone(), sound(a).map(|s| !s.mute)) else { return };
+    let all: Vec<i64> = a.sys.sessions.iter().filter(|s| s.mute != to && plays(&m, &s.exe)).map(|s| s.pid).collect();
+    all.into_iter().for_each(|pid| sysctl::app_mute(a, pid));
+    a.dirty();
+}
+/// the wheel over the song
+pub fn wheel(a: &mut App, delta: f32) {
+    let Some(v) = sound(a).map(|s| s.vol) else { return sysctl::sessions(a) };
+    set_volume(a, (v + if delta > 0.0 { 2.0 } else { -2.0 }).clamp(0.0, 100.0));
+    island::app_volume(a);
 }
 /// brings up the app that is playing: the window showing the track (the browser tab with the video), else a window of the
 /// player, else the player is opened
@@ -279,6 +480,7 @@ pub fn source(a: &mut App) {
     }
     panel::close(a, "player");
     pop::hide(a);
+    island::player(a, false);
 }
 
 // ---------------------------------------------------------------- the bars of the notch
@@ -287,6 +489,10 @@ pub fn tick(a: &mut App) {
     if now - a.media.checked > 1000.0 {
         a.media.checked = now;
         check_meter(a);
+        // someone else may move it too
+        if a.media.now.is_some() && island::near_song(a) {
+            sysctl::sessions(a);
+        }
     }
 }
 fn check_meter(a: &mut App) {
@@ -341,14 +547,14 @@ fn ground(t: &Theme) -> El {
 fn seek(a: &App, t: &Theme) -> El {
     let (p, dur) = (pos(a), a.media.now.as_ref().map_or(0.0, |m| m.dur));
     let tm = |s: String| text(s).size(11.0).color(t.dim).w(34.0);
-    row(vec![tm(time(p)).end(), track(a, t, "seek", true), tm(format!("-{}", time(dur - p)))]).gap(10.0)
+    row(vec![tm(time(p)).end(), track(a, t, "seek"), tm(format!("-{}", time(dur - p)))]).gap(10.0)
 }
-fn track(a: &App, t: &Theme, key: &str, run: bool) -> El {
+pub fn track(a: &App, t: &Theme, key: &str) -> El {
     let (m, p) = (a.media.now.as_ref(), pos(a));
     let dur = m.map_or(0.0, |m| m.dur);
     let v = a.media.seek.unwrap_or(if dur > 0.0 { (p / dur) as f32 } else { 0.0 });
     let live = m.is_some_and(|m| m.playing) && dur > 0.0;
-    slider_at(&Theme { fill: tone(t), ..t.clone() }, key, v, true, Some(live), run, |a, v, ph| {
+    slider(&Theme { fill: tone(t), ..t.clone() }, key, v, true, Some(live), |a, v, ph| {
         if ph != Phase::Up {
             a.media.seek = Some(v);
             return;
@@ -369,126 +575,93 @@ fn tone(t: &Theme) -> C {
     if t.light { oklch(l.min(0.56), c, h) } else { oklch(l.clamp(0.82, 0.92), c.min(0.16), h) }
 }
 /// the theme over a cover: on a darkened picture, whatever the picture is, words are white and the rest takes its colour
-fn over(t: &Theme) -> Theme {
+pub fn over(t: &Theme) -> Theme {
     let (w, t) = (white(1.0), Theme { light: false, ..t.clone() });
     let c = tone(&t);
     let on = if t.bare() { w } else { rgb(0x101114) };
     Theme { fg: w, dim: white(0.8), faint: white(0.55), card: white(0.12), card_hi: white(0.2), track: white(0.28), fill: c, accent: c, play: c, play_fg: on, ..t }
 }
-/// the cover all over a box, darker where things are written: towards the right in the bar (`k` 0), towards the bottom in
-/// the player (`k` 1)
-fn spread(art: &Img, q: f32, k: f32) -> El {
-    let art = art.clone();
-    draw(move |p, r, _, _| {
-        p.image(&art, r, true, q);
-        if k < 1.0 {
-            p.gradient(r, (q, q), black(0.36 * (1.0 - k)), black(0.62 * (1.0 - k)), true);
-        }
-        if k > 0.0 {
-            let h = r.h * 0.5;
-            p.gradient(rect(r.x, r.y, r.w, h), (q, 0.0), black(0.04 * k), black(0.74 * k), false);
-            p.gradient(rect(r.x, r.y + h, r.w, r.h - h), (0.0, q), black(0.74 * k), black(0.84 * k), false);
-        }
-    })
-    .at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-    .inert(true)
-}
-/// what is behind the small player, while it opens out of the bar too
-pub fn behind(a: &App, k: f32, q: f32) -> El {
-    a.media.art.as_ref().map_or_else(|| ground(&a.ptheme), |p| spread(p, q, k))
-}
-/// the song in the bar: how far it is, over its cover. It opens the small player
-pub fn song(a: &App, i: usize, ui: &Ui, high: f32, room: f32) -> Option<El> {
-    let k = ui.to("song", a.media.now.is_some() as u8 as f32, 380.0, Ease::Glide);
-    let (w, h) = (room.clamp(130.0, 240.0), high - 5.0);
-    (k > 0.0).then(|| part(a, i, ui, (w, h), k).mar(0.0, 5.0, 0.0, 0.0))
-}
-/// as much of it as there is room for, while the bar opens for it
-pub fn part(a: &App, i: usize, ui: &Ui, (w, h): (f32, f32), k: f32) -> El {
-    let m = a.media.now.as_ref();
-    let t = &if a.media.art.is_some() { over(&a.theme) } else { a.theme.clone() };
-    let q = t.radius(h / 2.0);
-    let mut v = Vec::new();
-    match &a.media.art {
-        Some(p) => v.push(spread(p, q, 0.0)),
-        None => v.push(ico("music", 15.0)),
-    }
-    if let Some(m) = m {
-        if m.dur > 0.0 {
-            let runs = a.bar(i).is_some_and(|b| !b.hidden);
-            v.push(track(a, t, "bseek", runs).inert(true)); // only shown here: a click anywhere opens the player
-            v.push(text(format!("-{}", time(m.dur - pos(a)))).size(11.0).color(t.dim).end().min_w(30.0));
-        } else {
-            v.push(text(&m.title).size(12.0).grow(1.0).shrink()); // a live one has no end to show
-        }
-    }
-    let says = m.map_or(String::new(), |m| if m.artist.is_empty() { m.title.clone() } else { format!("{} · {}", m.title, m.artist) });
-    let open = a.pop.key == "music" && a.pop.dock == i;
-    let lit = ui.to("songlit", (open || ui.hovered(hash("song") << 3)) as u8 as f32, 180.0, Ease::Glide);
-    let (hi, rim) = (white(0.1 * lit), white(0.14 + 0.2 * lit));
-    let e = row(v).gap(9.0).pads(0.0, 12.0, 0.0, 12.0).w(w).h(h).radius(q).bg(t.card).color(t.fg);
-    let mut e = e.key("song").click(|a, e| pop::music(a, e.win, e.rect)).hover(move |a, e, on| pop::name(a, e.win, says.clone(), e.rect, on));
-    e.kids.push(draw(move |p, r, _, _| {
-        p.fill(r, q, hi);
-        p.stroke(r, (q, q), 1.0, rim);
-    }).at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert(true));
-    stack(vec![e]).w(w * k).h(h).clip().radius(q).opacity(k)
-}
-/// the small player that opens from it, over the cover
+/// the small player that opens from the island, over the cover
 pub fn mini(a: &App) -> El {
     let art = a.media.art.as_ref().filter(|_| a.media.now.is_some());
-    let t = &if art.is_some() { over(&a.ptheme) } else { a.ptheme.clone() };
+    let t = &if art.is_some() && !a.theme.light { over(&a.ptheme) } else { a.ptheme.clone() };
     let app = a.media.now.as_ref().map(|m| notes::pretty(&m.app)).unwrap_or_default();
-    let on_art = |e: El| if art.is_some() { e.bg(black(0.42)).hbg(black(0.62)) } else { e };
+    let on_art = |e: El| if art.is_some() { e.bg(black(0.6)).hbg(black(0.78)).color(white(1.0)).hcolor(white(1.0)) } else { e };
     let from = on_art(chip(t, &app, Tone::Plain).key("msource")).click(|a, _| source(a));
     let big = named(on_art(ibtn(t, "expand", 17.0).key("mbig")), "Big player and lyrics").click(|a, _| {
-        let i = a.pop.dock;
+        let i = a.main_win();
         panel::open(a, i, "music")
     });
     let mut top = row(vec![from, big]).h(if art.is_some() { 122.0 } else { 34.0 }).key("mart").click(|a, _| source(a));
     (top.justify, top.align) = (Ju::Between, Al::Start);
-    let vol = level(t, "mvol", if a.sys.mute { "mute" } else { "vol" }, a.sys.vol, sysctl::set_volume);
-    col(vec![top, col(names(a, t, 18.0)).gap(2.0), seek(a, t), keys(a, t), vol]).gap(14.0).pad(16.0, 16.0).w(360.0).color(t.fg)
+    let mut all = vec![top, col(names(a, t, 18.0)).gap(2.0), seek(a, t), keys(a, t)];
+    if let Some(s) = sound(a) {
+        all.push(level(t, "mvol", if s.mute { "mute" } else { "vol" }, s.vol, set_volume).named(format!("Volume of {}", s.name)));
+    }
+    col(all).gap(14.0).pad(16.0, 16.0).w(360.0).color(t.fg)
 }
-fn keys(a: &App, t: &Theme) -> El {
-    let m = a.media.now.as_ref();
-    let small = |icon: &str, act: &'static str, on: bool| {
-        let e = row(vec![ico(icon, 17.0)]).center().sq(34.0).radius(t.radius(17.0)).hbg(t.card_hi).press(0.92);
-        let e = if on { e.color(t.accent).when(!t.bare(), |e| e.bg(t.accent.a(0.18))) } else { e.color(t.dim) };
-        e.click(move |a, _| press(a, act))
-    };
+/// previous, play, next: symbols without a plate, and one round button that glows while the music goes
+fn main_keys(a: &App, t: &Theme, big: f32) -> Vec<El> {
     let side = |icon: &str, act: &'static str| {
-        let e = row(vec![ico(icon, 19.0)]).center().w(46.0).h(34.0).radius(t.radius(17.0)).press(0.92).key(format!("m:{act}"));
-        let e = if t.bare() { e.hbg(t.card_hi) } else { e.bg(t.card_hi).hbg(t.fg.a(0.2)) };
+        let s = (big * 0.82).round();
+        let e = row(vec![ico(icon, (big * 0.44).round())]).center().sq(s).radius(t.radius(s / 2.0)).hbg(t.fg.a(0.12)).press(0.86).key(format!("m:{act}"));
         e.when(t.ctl == Controls::Outline, |e| e.ring(1.2, t.ring.unwrap_or(NONE))).click(move |a, _| press(a, act))
     };
-    let live = m.is_some_and(|m| m.playing);
-    let q = t.radius(if live { 15.0 } else { 23.0 });
-    let (bg, hi, sq, ring) = (t.play, t.card_hi, t.square(), t.ring_on.filter(|_| t.ctl == Controls::Outline));
-    let bare = t.bare();
-    let fg = t.play_fg;
+    let live = a.media.now.as_ref().is_some_and(|m| m.playing);
+    let (q, bare, ring) = (t.radius(if live { big * 0.36 } else { big / 2.0 }), t.bare(), t.ring_on.filter(|_| t.ctl == Controls::Outline));
+    let (bg, fg, hi, sq) = (t.play, t.play_fg, t.card_hi, t.square());
+    let id = format!("playr{big}");
     let play = stack(vec![
         // round when still, squares up while the music goes
         draw(move |p, r, _, ui| {
-            let v = if sq { q } else { ui.to("playr", q, 300.0, Ease::Glide) };
-            let h = ui.to("playh", ui.hovered(hash("m:toggle") << 3) as u8 as f32, 150.0, Ease::Linear);
-            p.fill(r, v, if bare { hi.fade(h) } else { bg.mix(fg.a(1.0), 0.12 * h) });
+            let v = if sq { q } else { ui.to(&id, q, 320.0, Ease::Glide) };
+            let h = ui.to(&format!("{id}h"), ui.hovered(hash("m:toggle") << 3) as u8 as f32, 160.0, Ease::Linear);
+            let on = ui.to(&format!("{id}g"), live as u8 as f32, 420.0, Ease::Linear);
+            if !bare {
+                let g = r.grow(9.0);
+                p.glow(g, (g.h / 2.0, g.h / 2.0), g.mid(), (g.w / 2.0, g.h / 2.0), bg.a((0.3 * on + 0.22 * h).min(0.5)));
+            }
+            p.fill(r, v, if bare { hi.fade(h) } else { bg.mix(white(1.0), 0.16 * h) });
             if let Some(c) = ring {
                 p.stroke(r, (v, v), 1.6, c);
             }
         }),
-        row(vec![ico(if live { "pause" } else { "play" }, if t.ctl == Controls::Glyph { 29.0 } else { 21.0 })]).center().color(t.play_fg),
+        row(vec![ico(if live { "pause" } else { "play" }, (big * if bare { 0.58 } else { 0.44 }).round())]).center().color(fg),
     ])
-    .w(58.0)
-    .h(46.0)
-    .press(0.92)
+    .sq(big)
+    .press(0.9)
     .key("m:toggle")
     .click(|a, _| press(a, "toggle"));
-    let mut r = row(vec![small("shuffle", "shuffle", m.is_some_and(|m| m.shuffle)), side("prev", "prev"), play, side("next", "next"), small("repeat", "repeat", m.is_some_and(|m| m.repeat))]).gap(12.0);
+    vec![side("prev", "prev"), play, side("next", "next")]
+}
+/// those that come out when the mouse rests on the song
+pub fn few_keys(a: &App, t: &Theme) -> El {
+    let mut e = row(main_keys(a, t, 38.0)).gap(20.0).pad(9.0, 10.0);
+    e.justify = Ju::Center;
+    e
+}
+fn keys(a: &App, t: &Theme) -> El {
+    let m = a.media.now.as_ref();
+    // lit, with a dot under it, when it is on
+    let small = |icon: &str, act: &'static str, on: bool| {
+        let c = t.accent;
+        let dot = draw(move |p, r, _, ui| {
+            let k = ui.to(&format!("dot{act}"), on as u8 as f32, 220.0, Ease::Glide);
+            if k > 0.0 {
+                let s = 4.0 * k;
+                p.fill(rect(r.mid().0 - s / 2.0, r.bottom() - 5.0 - s / 2.0, s, s), s / 2.0, c.fade(k));
+            }
+        });
+        let e = stack(vec![dot, row(vec![ico(icon, 18.0)]).center()]).sq(38.0).radius(t.radius(19.0)).hbg(t.fg.a(0.12)).press(0.86);
+        e.color(if on { c } else { t.dim }).hcolor(if on { c } else { t.fg }).key(format!("m:{act}")).click(move |a, _| press(a, act))
+    };
+    let mut v = vec![small("shuffle", "shuffle", m.is_some_and(|m| m.shuffle))];
+    v.extend(main_keys(a, t, 52.0));
+    v.push(small("repeat", "repeat", m.is_some_and(|m| m.repeat)));
+    let mut r = row(v).gap(14.0);
     r.justify = Ju::Center;
     r
-}
-fn names(a: &App, t: &Theme, size: f32) -> Vec<El> {
+}fn names(a: &App, t: &Theme, size: f32) -> Vec<El> {
     let m = a.media.now.as_ref();
     let by = m.map_or("Play music in any app", |m| if m.artist.is_empty() { &m.album } else { &m.artist });
     vec![text(m.map_or("Nothing playing", |m| &m.title)).size(size).bold().lh(1.25).spacing(-0.1), text(by).size(12.5).color(t.dim)]
@@ -532,6 +705,18 @@ pub fn view(a: &App, i: usize, ui: &Ui) -> Vec<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn who_is_playing() {
+        let m = |app: &str, program: &str| Media { app: app.into(), program: program.into(), ..Default::default() };
+        let (ff, dc) = (r"C:\Program Files\Mozilla Firefox\firefox.exe", r"C:\Users\x\AppData\Local\Discord\app-1.0\Discord.exe");
+        for m in [m("308046B0AF4A39CB", ""), m("D54BD69DC6C7D26E", ff), m("firefox.exe", "")] {
+            assert!(plays(&m, ff) && !plays(&m, dc) && !plays(&m, ""), "{m:?}");
+        }
+        let sp = r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.2_x64__zpdnekdrzrea0";
+        assert!(plays(&m("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", sp), &format!(r"{sp}\Spotify.exe")));
+        assert!(plays(&m("Chrome", ""), r"C:\x\chrome.exe") && plays(&m("MSEdge", ""), r"C:\x\msedge.exe"));
+        assert!(!plays(&m("Unknown.Player", ""), ff) && !plays(&m("", ""), ff));
+    }
     #[test]
     fn the_line_being_sung() {
         let l = parse_lyrics(Some("[00:10.00] one\n[00:12.50] two\n[00:13.00]\n[01:00.00]three"), None);

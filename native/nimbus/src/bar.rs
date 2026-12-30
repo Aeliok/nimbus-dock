@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 pub const ICON: f32 = 30.0;
 /// the floating dock
-const HIGH: f32 = 52.0;
+pub const HIGH: f32 = 52.0;
 const STEP: f32 = 38.0;
 // peak growth, wave radius, room made by the neighbours, spring speed
 const MAG: f32 = 0.22;
@@ -170,8 +170,12 @@ fn launch(a: &mut App, it: &Item) {
     let p = it.path.clone();
     a.open(&p);
 }
-pub fn click(a: &mut App, i: usize, key: &str, shift: bool) {
+pub fn click(a: &mut App, i: usize, key: &str, shift: bool, ctrl: bool) {
     let Some(it) = item(a, i, key) else { return };
+    if shift && ctrl && pop::can_admin(&it.path) {
+        hover(a, i, None);
+        return a.open_admin(&it.path);
+    }
     let now = a.now();
     let twice = a.d.last_click.0 == key && now - a.d.last_click.1 < 500.0;
     a.d.last_click = (key.into(), now);
@@ -217,7 +221,7 @@ fn middle(a: &mut App, i: usize, key: &str) {
 pub fn nth(a: &mut App, n: usize) {
     let i = a.main_win();
     if let Some(k) = a.bar(i).and_then(|b| b.items.get(n.wrapping_sub(1))).map(|x| x.key.clone()) {
-        click(a, i, &k, false);
+        click(a, i, &k, false, false);
     }
 }
 /// the wheel over an app goes round its windows
@@ -416,13 +420,13 @@ impl Row<'_> {
         // sliding to its new place when others come, go or move
         let gen = a.d.fresh.get(&it.key).copied().unwrap_or(0);
         let (ak, home) = (format!("ax{gen}{k}"), n as f32 * (size + gap));
-        let mut slide = ui.to(&ak, home, 360.0, Ease::Settle) - home;
+        let mut slide = if self.wide { ui.to(&ak, home, 360.0, Ease::Settle) } else { ui.spring(&ak, home, shell::BACK.0, shell::BACK.1) } - home;
         if let (Some(d), Some(e)) = (dragged, self.last.as_ref().and_then(|l| l.find(&k))) {
             // the place it had in the last frame may be another one: count from the first icon
             let first = self.last.as_ref().and_then(|l| l.find(&format!("{}{}", if self.strip { "papp:" } else { "app:" }, b.items[0].key)));
             let x0 = first.map_or(e.rect.x, |f| f.rect.x);
             slide = d.at - (x0 + home + size / 2.0);
-            ui.set(&ak, home + slide);
+            if self.wide { ui.set(&ak, home + slide) } else { ui.jump(&ak, home + slide) }
         }
         let mut el = stack(vec![{
             let ph = || stack(vec![text(it.name.chars().next().unwrap_or('?').to_string()).bold().mid()]).center().sq(size).radius(size * 0.26).bg(t.card_hi);
@@ -453,6 +457,16 @@ impl Row<'_> {
             scale *= 0.5 + 0.5 * e;
             el = el.opacity(e);
         }
+        if a.drop.over.as_ref() == Some(&k) {
+            // files are over it: they open with this app
+            let (c, q) = (t.accent, t.radius(size * 0.26));
+            el = el.push(draw(move |p, r, _, _| p.stroke(r.grow(2.5), (q, q), 2.0, c)).at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert(true));
+        }
+        el = el.named(match it.wins.len() {
+            0 => it.name.clone(),
+            1 => format!("{}, open", it.name),
+            n => format!("{}, {n} windows", it.name),
+        });
         let (k1, k2, k3, k4, k5, k6) = (it.key.clone(), it.key.clone(), it.key.clone(), it.key.clone(), it.key.clone(), it.key.clone());
         el = el
             .sq(size)
@@ -460,7 +474,7 @@ impl Row<'_> {
             .shift(dx + slide, self.lift(s, size), if dragged.is_some() { 1.12 } else { scale })
             .click(move |a, e| {
                 if a.d.last_click.0 != "dragged" || a.now() - a.d.last_click.1 > 50.0 {
-                    click(a, e.win, &k1, e.shift)
+                    click(a, e.win, &k1, e.shift, e.ctrl)
                 }
             })
             .middle(move |a, e| middle(a, e.win, &k2))
@@ -596,9 +610,25 @@ fn told(e: El, says: impl Fn(&App) -> String + 'static) -> El {
         }
     })
 }
-/// a section, from its button. The wide bar is still there with the panel open: the same button closes it
-fn tap(a: &mut App, e: &Ev, tab: &str) {
-    if a.cfg.full() && a.panel.open == Some(e.win) { panel::toggle(a, e.win, tab) } else { panel::open(a, e.win, tab) }
+/// Start, from its button. The wide bar is still there with the panel open: the same button closes it
+fn tap_start(a: &mut App, e: &Ev) {
+    if a.cfg.full() && a.panel.open == Some(e.win) { panel::toggle(a, e.win, "start") } else { panel::open(a, e.win, "start") }
+}
+/// the island of a button; with its section already open the button closes it
+pub fn tap(a: &mut App, e: &Ev, card: &'static str, tab: &str) {
+    if a.panel.open == Some(e.win) {
+        let same = a.panel.tab == tab;
+        panel::close(a, "button of the bar");
+        if same {
+            return;
+        }
+    }
+    pop::card(a, e.win, card, e.rect)
+}
+/// lit while its island or its section is open
+fn lit(a: &App, i: usize, e: El, card: &str, tab: &str) -> El {
+    let on = (a.pop.dock == i && a.pop.card() == card) || (a.panel.open == Some(i) && a.panel.tab == tab);
+    e.when(on, |e| e.bg(a.theme.card_hi))
 }
 /// The same pill and dot as the switches, where GNOME has its own: under the pointer the pill starts to give way, and with
 /// Start open the two have traded places
@@ -613,30 +643,63 @@ fn sign(a: &App, i: usize) -> El {
     .h(16.0)
 }
 fn start(a: &App, i: usize) -> El {
-    told(button(a, "start", vec![sign(a, i)]), |_| "Start".into()).pad(0.0, 8.0).click(|a, e| tap(a, e, "start")).right(|a, e| pop::quick(a, e.win, e.rect))
+    told(button(a, "start", vec![sign(a, i)]).named("Start"), |_| "Start".into()).pad(0.0, 8.0).click(|a, e| tap_start(a, e)).right(|a, e| pop::quick(a, e.win, e.rect))
 }
-fn quick(a: &App) -> El {
+/// there only while a program listens or watches; a press closes the microphone
+pub fn listening(a: &App) -> Option<El> {
+    let (s, t) = (&a.sys, &a.theme);
+    if s.mic.is_empty() && s.cam.is_empty() {
+        return None;
+    }
+    let off = s.mic_mute == Some(true);
+    let mut v = Vec::new();
+    let mut say = Vec::new();
+    if !s.cam.is_empty() {
+        v.push(ico("cam", 17.0).color(t.green));
+        say.push(format!("Camera: {}", s.cam.join(", ")));
+    }
+    if !s.mic.is_empty() {
+        v.push(ico(if off { "micoff" } else { "mic" }, 17.0).color(if off { t.red } else { rgb(0xff9f0a) }));
+        say.push(format!("Microphone{}: {}", if off { " off" } else { "" }, s.mic.join(", ")));
+    }
+    let say = say.join("  \u{b7}  ");
+    let e = row(v).gap(6.0).h(28.0).pad(0.0, 6.0).radius(t.radius(10.0)).hbg(t.card_hi).key("mic").named(&say);
+    Some(e.hover(move |a, e, on| pop::name(a, e.win, say.clone(), e.rect, on)).click(|a, _| if !a.sys.mic.is_empty() { sysctl::flip_mic(a) }))
+}
+/// network, volume, battery: a button each
+fn quick(a: &App, i: usize) -> Vec<El> {
     let t = &a.theme;
-    let mut v = vec![ico("wifi", 17.0), ico(if a.sys.mute { "mute" } else { "vol" }, 17.0)];
-    if let Some((p, charging)) = a.d.battery {
-        v.push(row(vec![ico("battery", 18.0).when(charging, |e| e.color(t.green)), text(format!("{p}%")).size(11.0)]).gap(3.0).color(t.dim).mar(0.0, 0.0, 0.0, 2.0));
+    let mut v: Vec<El> = listening(a).into_iter().collect();
+    v.push(ico(if a.sys.mute { "mute" } else { "vol" }, 17.0));
+    if a.cfg.bar_vol {
+        v.push(text(format!("{:.0}%", a.sys.vol)).size(12.5).color(if a.sys.mute { t.faint } else { t.fg }).mar(0.0, 0.0, 0.0, -2.0));
     }
     let says = |a: &App| if a.sys.mute { "Volume off".into() } else { format!("Volume {:.0}%", a.sys.vol) };
-    told(button(a, "quick", v), says).gap(7.0).pad(0.0, 9.0).click(|a, e| tap(a, e, "controls"))
+    let cable = a.sys.stats.as_ref().is_some_and(|s| s.ethernet);
+    let net = |a: &App| if a.sys.stats.as_ref().is_some_and(|s| s.ethernet) { "Ethernet".into() } else if a.sys.ssid.is_empty() { "Network".into() } else { a.sys.ssid.clone() };
+    let net = told(button(a, "net", vec![ico(if cable { "eth" } else { "wifi" }, 17.0)]).named("Network"), net).click(|a, e| tap(a, e, "net", "controls"));
+    let vol = told(button(a, "quick", v).named("Volume"), says).gap(7.0).pad(0.0, 8.0).click(|a, e| tap(a, e, "vol", "controls")).wheel(|a, e| volume(a, e.win, e.delta, e.rect));
+    let mut all = vec![lit(a, i, net, "net", ""), lit(a, i, vol, "vol", "controls")];
+    if let Some((p, charging)) = a.d.battery {
+        let e = button(a, "bat", vec![ico("battery", 18.0).when(charging, |e| e.color(t.green)), text(format!("{p}%")).size(11.0)]).named(format!("Battery {p}%")).gap(3.0).pad(0.0, 6.0).color(t.dim);
+        all.push(lit(a, i, told(e, move |_| format!("Battery {p}%")).click(|a, e| tap(a, e, "bat", "controls")), "bat", ""));
+    }
+    all
 }
-fn bell(a: &App, z: f32) -> El {
+fn bell(a: &App, i: usize, z: f32) -> El {
     let mut v = vec![ico(if a.sys.dnd == Some(true) { "belloff" } else { "bell" }, 18.0)];
     if a.notes.badge {
         v.push(el(Dir::Stack).sq(px(z, 6.0)).radius(3.0).bg(a.theme.red).at(Some(-3.0), None, None, Some(14.0)));
     }
-    told(button(a, "notif", vec![stack(v).sq(18.0)]), |a| if a.sys.dnd == Some(true) { "Do not disturb" } else { "Notifications" }.into()).click(|a, e| tap(a, e, "notifs")).right(|a, _| sysctl::hush(a))
+    let e = told(button(a, "notif", vec![stack(v).sq(18.0)]).named(if a.notes.badge { "Notifications, new" } else { "Notifications" }), |a| if a.sys.dnd == Some(true) { "Do not disturb" } else { "Notifications" }.into()).click(|a, e| tap(a, e, "notifs", "notifs")).right(|a, _| sysctl::hush(a));
+    lit(a, i, e, "notifs", "notifs")
 }
 fn desktop(a: &App) -> El {
-    let e = el(Dir::Stack).w(7.0).h(28.0).mar(0.0, 0.0, 0.0, 4.0).radius(a.theme.radius(4.0)).hbg(a.theme.card_hi).key("desktop");
+    let e = el(Dir::Stack).w(7.0).h(28.0).mar(0.0, 0.0, 0.0, 4.0).radius(a.theme.radius(4.0)).hbg(a.theme.card_hi).key("desktop").named("Show desktop");
     told(e, |_| "Show desktop".into()).click(|a, _| a.tell("keys", json!({ "vks": [0x5b, 0x44] })))
 }
 /// a free place of the bar, pressed with the right button
-fn own_menu(a: &mut App, e: &Ev) {
+pub fn own_menu(a: &mut App, e: &Ev) {
     if a.panel.open.is_some() && a.cfg.full() {
         panel::close(a, "menu of the bar");
     }
@@ -701,8 +764,10 @@ pub fn face(a: &App, i: usize, ui: &Ui, live: bool) -> El {
     let vw = a.wins[i].at[2] as f32 / z;
     let r = maker(a, i, ui, false, live);
     let b = a.bar(i).unwrap();
+    let song_out = island::has_place(a, i);
+    let told = values(a, i, 45.0);
     let apps: Vec<El> = b.items.iter().enumerate().map(|(n, x)| r.app(x, n, 8.0)).collect();
-    let mut apps = row(apps).gap(8.0).pads(12.0, 6.0, 10.0, 6.0).mar(-12.0, -4.0, -10.0, -4.0).max_w((vw - if a.media.now.is_some() { 850.0 } else { 640.0 }).max(200.0)).scroll_x("apps");
+    let mut apps = row(apps).gap(8.0).pads(12.0, 6.0, 10.0, 6.0).mar(-12.0, -4.0, -10.0, -4.0).max_w((vw - if song_out { 900.0 } else { 640.0 } - 90.0 * told.len() as f32).max(200.0)).scroll_x("apps");
     apps.fade = true;
     apps.clip = r.scrolls;
     let mut v = vec![
@@ -716,25 +781,21 @@ pub fn face(a: &App, i: usize, ui: &Ui, live: bool) -> El {
     let split = v.len();
     v.push(sep());
     v.extend(desks(a, ui, ""));
-    // the song gets its place at once, and fills it as the bar grows
-    let (song, at) = ((200.0, 36.0), v.len());
-    let plays = a.media.now.is_some();
-    let place = if plays { song.0 } else { 0.0 };
-    let playing = ui.to("song", plays as u8 as f32, 360.0, Ease::Linear) > 0.0;
-    if playing {
-        v.push(el(Dir::Stack).w(place).h(song.1).mar(0.0, if plays { 5.0 } else { -3.0 }, 0.0, 0.0));
+    if song_out {
+        v.push(el(Dir::Stack).w(island::song_w(a)).h(1.0).mar(0.0, 5.0, 0.0, 3.0).key("songplace"));
     }
-    v.push(quick(a));
-    v.push(bell(a, z));
+    v.extend(told);
+    v.extend(quick(a, i));
+    v.push(bell(a, i, z));
     let now = sys::When::now();
     let mut clock = col(vec![text(now.hm()).size(13.0).bold().lh(1.25), text(now.short()).size(10.5).lh(1.25).color(t.dim)]);
     (clock.align, clock.justify) = (Al::End, Ju::Center);
     v.extend(island::beside(a, i, 34.0));
-    v.push(clock.h(38.0).pad(0.0, 9.0).radius(t.radius(if t.glass { 19.0 } else { 12.0 })).hbg(t.card_hi).press(0.95).key("clock").click(|a, e| panel::open(a, e.win, "calendar")).hover(|a, _, on| {
+    v.push(lit(a, i, clock.h(38.0).pad(0.0, 9.0).radius(t.radius(if t.glass { 19.0 } else { 12.0 })).hbg(t.card_hi).press(0.95).key("clock").click(|a, e| tap(a, e, "clock", "calendar")).hover(|a, _, on| {
         if on {
             pop::unhover_now(a)
         }
-    }));
+    }), "clock", "calendar"));
     if !a.d.tray.is_empty() {
         v.push(arrow(a, ui, "trayBtn"));
     }
@@ -743,19 +804,38 @@ pub fn face(a: &App, i: usize, ui: &Ui, live: bool) -> El {
     let bar = row(v).gap(3.0).h(HIGH).pad(0.0, 9.0).key("bar").right(own_menu).wheel(|a, e| volume(a, e.win, e.delta, e.rect)).hover(|_, _, _| {});
     let full = bar.natural(&Cx { g: &a.g, z, ui });
     let half = full.0 / 2.0;
-    let d = ui.to("half", half, 360.0, Ease::Settle) - half;
+    let d = ui.spring("half", half, shell::BACK.0, shell::BACK.1) - half;
     let mut bar = bar;
-    if playing {
-        let k = ((place + 2.0 * d) / song.0).clamp(0.0, 1.0);
-        bar.kids[at].kids.push(media::part(a, i, ui, song, k).at(Some(0.0), Some(0.0), None, None));
-    }
     for (n, k) in bar.kids.iter_mut().enumerate() {
         k.shift.0 += if n < split { -d } else { d };
     }
     dropping(a, bar, 18.0)
 }
-/// the bar as wide as the screen: apps on the left, date and time in the middle, the rest on the right
-pub fn wide(a: &App, i: usize, ui: &Ui, live: bool, vw: f32, high: f32) -> El {
+/// what the bar tells at a glance: each has its own switch, and its section behind it
+fn values(a: &App, i: usize, high: f32) -> Vec<El> {
+    let (t, c, l) = (&a.theme, &a.cfg, &a.d.load);
+    let one = |card: &'static str, tab: &'static str, key: &str, icon: El, says: String, name: String, least: f32| {
+        let e = button(a, key, vec![icon, text(says).size(12.5).color(t.fg).min_w(least)]).gap(6.0).pad(0.0, 7.0).h(high - 7.0).named(&name);
+        lit(a, i, told(e, move |_| name.clone()).click(move |a, e| tap(a, e, card, tab)), card, tab)
+    };
+    let mut v = Vec::new();
+    if c.bar_weather {
+        let (icon, says) = weather::small(a);
+        v.push(one("weather", "weather", "val:weather", icon, says.clone(), format!("Weather {says}"), 0.0));
+    }
+    if c.bar_cpu {
+        let says = l.cpu.map_or("\u{2013}".into(), |v| format!("{v:.0}%"));
+        v.push(one("cpu", "monitor", "val:cpu", ico("cpu", 16.0).color(t.dim), says.clone(), format!("Processor {says}"), 27.0));
+    }
+    if c.bar_ram {
+        let says = if l.mem > 0.0 { format!("{:.1} GB", l.mem) } else { "\u{2013}".into() };
+        v.push(one("ram", "monitor", "val:ram", ico("ram", 16.0).color(t.dim), says.clone(), format!("Memory in use {says}"), 0.0));
+    }
+    v
+}
+/// the bar as wide as the screen: apps on the left, date and time in the middle, the rest on the right.
+/// Also where each of the three is, from its start: for when they are islands
+pub fn wide(a: &App, i: usize, ui: &Ui, live: bool, vw: f32, high: f32) -> (El, [(f32, f32); 3]) {
     let (t, z) = (&a.theme, a.wins[i].z);
     let r = maker(a, i, ui, false, live);
     let tab = if a.panel.open == Some(i) { a.panel.tab.as_str() } else { "" };
@@ -774,7 +854,7 @@ pub fn wide(a: &App, i: usize, ui: &Ui, live: bool, vw: f32, high: f32) -> El {
     }
     let now = sys::When::now();
     let words = vec![text(now.short()).size(13.0).color(t.dim), text(now.hm()).size(13.5).bold()];
-    let clock = low(button(a, "clock", words).gap(9.0).pad(0.0, 14.0), tab == "calendar").color(t.fg).click(|a, e| tap(a, e, "calendar"));
+    let clock = lit(a, i, button(a, "clock", words).gap(9.0).pad(0.0, 14.0).h(high - 7.0), "clock", "calendar").color(t.fg).click(|a, e| tap(a, e, "clock", "calendar"));
     // what is going on stands on both sides of the time
     let mut going = island::beside(a, i, high - 9.0);
     let after = if going.len() > 1 { going.split_off(1) } else { vec![] };
@@ -782,19 +862,59 @@ pub fn wide(a: &App, i: usize, ui: &Ui, live: bool, vw: f32, high: f32) -> El {
     going.extend(after);
     let seen = island::seen(a, i, ui);
     let clock = row(going).gap(6.0).key("middle").opacity((1.0 - seen * 1.6).max(0.012));
-    let mut right: Vec<El> = media::song(a, i, ui, high, vw / 2.0 - 340.0).into_iter().collect();
+    let mut right = Vec::new();
+    let room = ui.to("songw", island::has_place(a, i) as u8 as f32, 380.0, Ease::Glide);
+    if a.cfg.bar_islands {
+        // what grows there can be wider than the song, and has to stand on its island
+        let air = ui.to("songair", if island::grows(a) { 58.0 } else if island::has_place(a, i) { 8.0 } else { 0.0 }, 360.0, Ease::Glide);
+        right.push(el(Dir::Stack).w(air).h(1.0));
+    }
+    if room > 0.0 {
+        right.push(el(Dir::Stack).w(island::song_w(a) * room).h(1.0).mar(0.0, 5.0 * room, 0.0, 0.0).key("songplace"));
+    }
+    let at_values = right.len();
     if !a.d.tray.is_empty() {
         right.push(arrow(a, ui, "trayBtn").h(high - 7.0));
     }
-    right.push(low(quick(a), tab == "controls"));
-    right.push(low(bell(a, z), tab == "notifs"));
-    right.push(low(told(button(a, "powerBtn", vec![ico("power", 17.0)]), |_| "Power".into()).click(|a, e| tap(a, e, "power")), tab == "power"));
+    right.extend(quick(a, i).into_iter().map(|e| e.h(high - 7.0)));
+    right.push(bell(a, i, z).h(high - 7.0));
+    right.push(lit(a, i, told(button(a, "powerBtn", vec![ico("power", 17.0)]), |_| "Power".into()).click(|a, e| tap(a, e, "power", "power")), "power", "power").h(high - 7.0));
     right.push(desktop(a).h(high - 10.0));
     let side = |v: Vec<El>| row(v).gap(3.0).h(high);
     // away from the round ends
     let end = if t.corners == Corners::Rounder { high * 0.28 } else { 5.0 };
-    let bar = stack(vec![clock, side(left).at(Some(0.0), None, None, Some(end)), side(right).at(Some(0.0), Some(end), None, None)]);
-    dropping(a, bar.center().w(vw).h(high).key("bar").right(own_menu).wheel(|a, e| volume(a, e.win, e.delta, e.rect)).hover(|_, _, _| {}), 4.0)
+    let cx = Cx { g: &a.g, z, ui };
+    let (left, mut right, clock) = (side(left), side(right), clock);
+    let (lw, rw, mw) = (left.natural(&cx).0, right.natural(&cx).0, clock.natural(&cx).0);
+    // on a small screen what doesn't fit beside the time stays out
+    let free = |w: f32| vw / 2.0 - mw / 2.0 - w - end - 34.0;
+    let mut told = values(a, i, high);
+    while !told.is_empty() && told.iter().map(|e| e.natural(&cx).0 + 3.0).sum::<f32>() > free(rw) {
+        told.remove(0);
+    }
+    right.kids.splice(at_values..at_values, told);
+    let rw = right.natural(&cx).0;
+    let title = a.d.windows.iter().find(|w| w.active && !w.min).map(|w| w.title.trim()).filter(|s| a.cfg.bar_title && !s.is_empty());
+    let words = title.map(|s| (s.to_string(), text(s).size(12.8).natural(&cx).0 + 1.0));
+    let most = free(lw).min(300.0);
+    let tw = ui.to("titlew", words.as_ref().filter(|_| most > 90.0).map_or(0.0, |w| w.1.min(most - 21.0) + 21.0), 320.0, Ease::Glide);
+    let mut left = left;
+    if tw > 0.5 {
+        let (s, all) = words.unwrap_or_default();
+        let (cut, says) = (all > most - 21.0, s.clone());
+        let new = Ease::Glide.at(ui.since(hash(&("title", &s)), 0.0, 240.0));
+        let e = row(vec![el(Dir::Stack).w(1.0).h(14.0).bg(t.faint), text(s).size(12.8).color(t.dim).shrink().opacity(new)]).gap(11.0).pads(0.0, 0.0, 0.0, 6.0).w(tw - 3.0).h(high).clip().key("title");
+        left.kids.push(e.hover(move |a, e, on| pop::name(a, e.win, says.clone(), e.rect, on && cut)));
+    }
+    // each follows what is in it; what already moves by itself is not slowed down twice
+    let song = right.kids.iter().take(at_values).map(|e| e.natural(&cx).0 + 3.0).sum::<f32>();
+    let grow = |k: &str, w: f32, by: f32| ui.to(k, w, 340.0, Ease::Settle) + by;
+    let (lw, mw, rw) = (grow("isl3l", lw, tw), grow("isl3m", if a.cfg.bar_islands { mw.max(pop::needs(a, i, high, &cx) - 10.0) } else { mw }, 0.0), grow("isl3r", rw - song, song));
+    let (near, far) = (end, high * 0.3 + 5.0);
+    let parts = [(0.0, near + lw + far), ((vw - mw) / 2.0 - 5.0, mw + 10.0), (vw - near - rw - far, rw + near + far)];
+    let bar = stack(vec![clock, left.at(Some(0.0), None, None, Some(end)), right.at(Some(0.0), Some(end), None, None)]);
+    let bar = bar.center().w(vw).h(high).key("bar").right(own_menu).wheel(|a, e| volume(a, e.win, e.delta, e.rect)).hover(|_, _, _| {});
+    (if a.cfg.bar_islands { bar } else { dropping(a, bar, 4.0) }, parts)
 }
 /// the same apps at the bottom of the panel, in the notch layout
 pub fn strip(a: &App, i: usize, ui: &Ui, live: bool) -> El {

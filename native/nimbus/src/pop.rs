@@ -7,6 +7,7 @@ use crate::config::Pin;
 use crate::gfx::*;
 use crate::kit::*;
 use crate::sys::{base, base_low};
+use crate::theme::Theme;
 use crate::ui::*;
 use crate::*;
 use serde_json::{json, Value};
@@ -20,6 +21,14 @@ struct Menu {
     it: Item,
     exe: String,
     recent: Vec<String>,
+    tasks: Vec<Task>,
+}
+/// something the app itself offers there
+#[derive(Clone)]
+struct Task {
+    name: String,
+    group: String,
+    run: Value,
 }
 #[derive(Clone)]
 struct OfStart {
@@ -48,8 +57,8 @@ enum What {
     Quick,
     /// the dock's own settings, where the bar was pressed
     Bar,
-    /// the small player
-    Music,
+    /// the small island of a button of the bar
+    Card(&'static str),
 }
 /// a live picture of a window, drawn by Windows over the box
 pub struct Live {
@@ -99,10 +108,23 @@ pub struct Pop {
     pics: HashMap<u64, Option<Img>>,
     last_tray: (String, f64),
     from: (f32, f32),
+    pub cards: card::Cards,
+    /// the island this one has taken the place of
+    before: Option<&'static str>,
+    /// it has become the panel: it only fades
+    fades: bool,
 }
 impl Pop {
+    /// the button whose island is out
+    pub fn card(&self) -> &str {
+        self.key.strip_prefix("card:").unwrap_or("")
+    }
     pub fn up(&self) -> bool {
         !self.key.is_empty()
+    }
+    /// an island is still going back into the bar, which waits for it
+    pub fn returns(&self) -> bool {
+        self.closing.is_some() && matches!(self.what, What::Card(_))
     }
     /// open until something else is pressed, wherever the pointer goes
     pub fn stays(&self) -> bool {
@@ -132,6 +154,13 @@ fn show(a: &mut App, dock: usize, key: String, what: What, anchor: R) {
     if p.key != key {
         p.gen += 1;
     }
+    // one island turns into another; it doesn't grow out of a name or a menu
+    let of = |w: &What| if let What::Card(c) = w { Some(*c) } else { None };
+    // pressed again on its way back, it turns round from where it is
+    let same = p.dock == dock && !p.fades;
+    p.before = of(&p.what).filter(|_| of(&what).is_some() && same);
+    p.fades = false;
+    let fresh = if of(&what).is_some() { p.before.is_none() } else { fresh || of(&p.what).is_some() };
     (p.dock, p.key, p.what, p.anchor, p.closing, p.entered, p.swap) = (dock, key, what, anchor, None, false, !fresh);
     let i = match a.pop.win {
         Some(i) => i,
@@ -164,18 +193,24 @@ pub fn hide(a: &mut App) {
     p.closing = Some(now);
     p.on = false;
     let gen = p.gen;
-    let ms = if matches!(a.pop.what, What::Music) { 330.0 } else { 130.0 };
+    p.fades = false;
+    let card = matches!(p.what, What::Card(_));
+    let ms = if card { liquid::GOES } else { OUT + 10.0 };
     a.after(ms, move |a| {
         if a.pop.gen == gen && a.pop.closing.is_some() {
             a.pop.closing = None;
             a.pop.what = What::None;
+            a.pop.before = None;
             drop_live(a);
             if let Some(w) = a.pop.win {
                 a.show_win(w, false);
             }
+            dock::update(a, d);
         }
     });
-    a.after(0.0, move |a| dock::update(a, d)); // it may have been what kept the dock in sight
+    if !card {
+        a.after(0.0, move |a| dock::update(a, d)); // it may have been what kept the dock in sight
+    }
     a.dirty();
 }
 /// it opens downwards from the bar at the top; from what is inside the panel, upwards as ever
@@ -186,7 +221,8 @@ fn below(a: &App, anchor: R) -> bool {
 pub fn over(a: &App, p: (i32, i32)) -> bool {
     let Some(w) = a.pop.win.filter(|_| a.pop.up()).map(|i| &a.wins[i]) else { return false };
     let up = if below(a, a.pop.anchor) { 12.0 } else { 0.0 };
-    let r = rect(w.at[0] as f32 + w.hot.x * w.z, w.at[1] as f32 + (w.hot.y - up) * w.z, w.hot.w * w.z, (w.hot.h + 12.0) * w.z);
+    let gap = 12.0;
+    let r = rect(w.at[0] as f32 + w.hot.x * w.z, w.at[1] as f32 + (w.hot.y - up) * w.z, w.hot.w * w.z, (w.hot.h + gap) * w.z);
     w.hot.w > 0.0 && r.has(p.0 as f32, p.1 as f32)
 }
 /// the mouse moved
@@ -206,7 +242,7 @@ pub fn follow(a: &mut App, _p: (i32, i32), over: bool) {
                 hide(a)
             });
         }
-    } else if a.pop.entered && a.pop.leave_t == 0 && a.pop.key != "music" {
+    } else if a.pop.entered && a.pop.leave_t == 0 && a.pop.card().is_empty() && !a.lent() {
         // menus and tray stay longer
         a.pop.leave_t = a.after(2500.0, |a| {
             a.pop.leave_t = 0;
@@ -218,7 +254,152 @@ pub fn follow(a: &mut App, _p: (i32, i32), over: bool) {
 pub fn toggles(t: &El, x: f32, y: f32) -> bool {
     let mut v = Vec::new();
     t.hit(x, y, 1, &mut v);
-    v.iter().any(|(e, _)| e.key.as_ref().is_some_and(|k| k == "song" || k == "trayBtn" || k == "ptrayBtn" || k.starts_with("stack:") || k.starts_with("pstack:")))
+    v.iter().any(|(e, _)| e.key.as_ref().is_some_and(|k| k == "trayBtn" || k == "ptrayBtn" || card::button(k) || k.starts_with("stack:") || k.starts_with("pstack:")))
+}
+
+// ---------------------------------------------------------------- the island of a button
+/// how long a menu takes to go
+const OUT: f64 = 170.0;
+pub fn card(a: &mut App, i: usize, what: &'static str, r: R) {
+    let key = format!("card:{what}");
+    if a.pop.key == key {
+        return hide(a);
+    }
+    island::player(a, false);
+    show(a, i, key, What::Card(what), r);
+    card::opened(a, what);
+}
+/// the whole section, there where its island was
+pub fn expand(a: &mut App, tab: &str, view: &'static str) {
+    let (dock, x) = (a.pop.dock, a.pop.anchor.mid().0);
+    let was = a.pop.win.map(|w| a.wins[w].hot).filter(|r| a.cfg.full() && r.w > 0.0);
+    panel::open(a, dock, tab);
+    (a.panel.at, a.panel.from) = (Some(x), was);
+    a.pop.fades = was.is_some();
+    if view == "audio" {
+        panel::page(a, view);
+        sysctl::outputs(a);
+        sysctl::sessions(a);
+    }
+}
+fn ends(t: &Theme, high: f32) -> f32 {
+    t.outer(high / 2.0) + if t.square() { 4.0 } else { 15.0 }
+}
+/// how wide the island of the time has to be for what grows out of it
+pub fn needs(a: &App, i: usize, high: f32, cx: &Cx) -> f32 {
+    // also while that sinks back into it
+    if !matches!(a.pop.what, What::Card("clock")) || a.pop.dock != i || a.pop.fades {
+        return 0.0;
+    }
+    card::face(a, i, "clock").natural(cx).0 + ends(&a.theme, high) * 2.0 + 2.0
+}
+/// It grows out of the bar above (or below) its button, one piece with it; where it would be wider than what it comes from it
+/// stands a little apart
+fn grown(a: &App, i: usize, ui: &Ui, what: &str) -> (El, R) {
+    let (t, p, w, top) = (&a.theme, &a.pop, &a.wins[i], a.cfg.top());
+    let (z, vw, vh) = (w.z, w.at[2] as f32 / w.z, w.at[3] as f32 / w.z);
+    let whole = |v: f32| (v * z).round() / z;
+    let e = card::face(a, i, what).color(t.fg);
+    let (bw, bh) = e.natural(&Cx { g: &a.g, z, ui });
+    let (bw, bh) = ((bw * z / 2.0).ceil() * 2.0 / z, whole(bh + 0.4));
+    let (b, at) = (a.bar(p.dock).unwrap(), p.anchor.mid().0);
+    let mut bar = b.goal.get();
+    // away from the round ends, with room for the curves at its sides
+    let end = ends(t, bar.h);
+    if let Some((_, p)) = b.islands.get() {
+        bar = p.into_iter().find(|r| at >= r.x && at <= r.right()).unwrap_or(bar);
+        if bar == p[1] {
+            // the island of the time gets as wide as this needs (bar.rs)
+            let w = bar.w.max(bw + end * 2.0);
+            bar = rect(bar.mid().0 - w / 2.0, bar.y, w, bar.h);
+        }
+    }
+    let place = |x0: f32, x1: f32| (at - bw / 2.0).min(x1 - bw).max(x0);
+    let mut x = place(bar.x + end, bar.right() - end);
+    let fused = bar.w - end * 2.0 >= bw;
+    if !fused {
+        x = place(6.0, vw - 6.0);
+    }
+    let x = whole(x);
+    let off = if fused { 0.0 } else { shell::BELOW };
+    if !p.swap && ui.since(hash(&("grown", p.gen)), 0.0, 1.0) == 0.0 {
+        [("card/w", p.anchor.w), ("card/h", 0.0), ("card/x", at), ("card/off", off)].iter().for_each(|(k, v)| ui.jump(k, *v));
+    }
+    // it widens before it rises; it goes back as a drop does (liquid.rs)
+    let back = p.closing.is_some() && !p.fades;
+    if !p.swap && ui.since(hash(&("grownm", p.gen)), 0.0, 1.0) == 0.0 {
+        ui.jump("card/m", 0.0);
+    }
+    let melt = liquid::melt(ui, "card/m", !back);
+    let (rw, rh, mid) = if back {
+        (ui.spring("card/w", p.anchor.w.max(56.0), 600.0, 1.0), ui.spring("card/h", 0.0, 540.0, 1.0), ui.spring("card/x", at, 560.0, 1.0))
+    } else {
+        (ui.spring("card/w", bw, 390.0, 0.86), ui.spring("card/h", bh, 440.0, 0.84), ui.spring("card/x", x + bw / 2.0, 400.0, 0.92))
+    };
+    let (off, rh) = (ui.spring("card/off", off, 400.0, 1.0), rh.max(0.0));
+    let (size, clear) = liquid::held(melt);
+    let mut shown = Ease::Glide.at(ui.since(hash(&("grownin", p.gen)), if p.before.is_some() { 60.0 } else { 70.0 }, 320.0));
+    let mut o = 1.0;
+    if let Some(t0) = p.closing {
+        ui.keep();
+        if p.fades {
+            o = 1.0 - (((a.now() - t0) / 180.0) as f32).min(1.0);
+        } else {
+            shown *= clear;
+        }
+    }
+    let (rw, rh) = ((rw * z / 2.0).round() * 2.0 / z, whole(rh));
+    let all = |e: El| e.at(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    let edge = whole(if top { bar.bottom() } else { bar.y });
+    let sides = (mid - bar.x - end, bar.right() - end - mid);
+    let ripples = p.closing.filter(|_| back).and_then(|t0| liquid::ripples(a, i, mid, edge, top, sides, ((a.now() - t0) / liquid::GOES) as f32, (bh / 26.0).min(6.0)));
+    if rh <= 0.0 {
+        return (all(stack(ripples.into_iter().collect())), R::default());
+    }
+    let y = |h: f32, off: f32| whole(if top { edge + off } else { edge - off - h });
+    let r = rect(whole(mid - rw / 2.0), y(rh, off), rw, rh);
+    let q = if t.square() { 3.0_f32.min(rh) } else { t.outer(rh.min(24.0)) };
+    let radii = match (fused, top) {
+        (true, true) => (0.0, q),
+        (true, false) => (q, 0.0),
+        _ => (q, q),
+    };
+    // a hair of it goes under the bar, unless one sees through them
+    let hair = if t.sheer() || !fused { 0.0 } else { 1.0 / z };
+    let body = if top { rect(r.x, r.y - hair, r.w, r.h + hair) } else { rect(r.x, r.y, r.w, r.h + hair) };
+    // its shadow never falls on the bar
+    let side = if top { rect(0.0, edge, vw, vh - edge) } else { rect(0.0, 0.0, vw, edge) };
+    let grown = (rh / 90.0).min(1.0);
+    let shade = all(draw(move |p, _, _, _| p.clip(side, || p.outside(r, radii, || p.shadow(r, q, 10.0, 30.0, 0.45 * grown))))).inert(true);
+    let end = t.outer(bar.h / 2.0);
+    let room = (r.x - bar.x - end, bar.right() - end - r.right());
+    let drop = (melt > 0.0).then(|| liquid::Drop { r, q, melt, line: edge, top, room: (room.0.max(0.0), room.1.max(0.0)), wave: fused && !t.square(), deep: 0.0 });
+    let mut v = match &drop {
+        Some(d) => vec![d.shade(side, if t.sheer() { 0.0 } else { 0.45 * grown }), d.ground(a, i, t.bar, if fused { 0.0 } else { 1.0 })],
+        None => vec![shade, shell::ground(a, i, body, radii, if fused { 0.0 } else { 1.0 }, true, true)],
+    };
+    if drop.is_none() && fused && !t.square() {
+        v.push(island::joint(a, i, r, rh, q, t.bar, top, room));
+    }
+    v.extend(ripples);
+    let left = Some((rw - bw) / 2.0);
+    // what is inside comes nearer as it grows
+    let near = |e: El, w: f32, h: f32, k: f32| e.w(w).h(h).shift(0.0, h / 2.0 * (1.0 - k) * if top { -1.0 } else { 1.0 }, k);
+    let stand = |e: El, left: Option<f32>| if top { e.at(Some(0.0), None, None, left) } else { e.at(None, None, Some(0.0), left) };
+    let mut inside = vec![];
+    // the one before gives way to it
+    let gone = Ease::Glide.at(ui.since(hash(&("grownout", p.gen)), 0.0, 200.0));
+    if let Some(b) = p.before.filter(|_| gone < 1.0) {
+        let e = card::face(a, i, b).color(t.fg);
+        let (w, h) = e.natural(&Cx { g: &a.g, z, ui });
+        inside.push(stand(near(e, w, h, 1.0 - 0.04 * gone).opacity(1.0 - gone).inert(true), Some((rw - w) / 2.0)));
+    }
+    inside.push(stand(near(e, bw, bh, if melt > 0.0 { size } else { 0.95 + 0.05 * shown }).opacity(shown).inert(p.closing.is_some()), left));
+    let mut hold = stack(inside).w(rw).h(rh).clip().radius(radii.0).key("pop").hover(|_, _, _| {});
+    hold.radius_b = Some(radii.1);
+    hold.cut = drop.map(|d| d.outline());
+    v.push(hold.at(Some(r.y), None, None, Some(r.x)));
+    (all(stack(v)).opacity(o), if p.closing.is_some() { R::default() } else { rect(x, y(bh, off), bw, bh) })
 }
 
 // ---------------------------------------------------------------- previews
@@ -312,12 +493,20 @@ fn peek(a: &mut App, hwnd: i64, on: bool) {
     a.work.cancel(&mut t);
     unpeek(a);
     if on {
-        a.pop.peek_t = a.after(450.0, move |a| {
+        a.pop.peek_t = a.after(600.0, move |a| {
             a.pop.peek_t = 0;
             a.pop.peeking = true;
-            a.tell("peek", json!({ "hwnd": hwnd, "on": true }));
+            let keep = a.pop.win.map_or(0, |w| a.wins[w].vis.0 as isize as i64);
+            a.tell("peek", json!({ "hwnd": hwnd, "on": true, "keep": keep }));
         });
     }
+}
+/// asks a window to close; the previews stay, with the others
+fn shut(a: &mut App, hwnd: i64) {
+    let mut t = std::mem::take(&mut a.pop.peek_t);
+    a.work.cancel(&mut t);
+    unpeek(a);
+    a.tell("winclose", json!({ "hwnds": [hwnd] }));
 }
 fn unpeek(a: &mut App) {
     if std::mem::take(&mut a.pop.peeking) {
@@ -346,7 +535,7 @@ pub fn drawn(a: &mut App, i: usize) {
     if let (What::Previews(it), Some(t)) = (&a.pop.what, &tree) {
         boxes = it.wins.iter().filter_map(|w| Some((w.hwnd, t.find(&format!("live:{}", w.hwnd))?.rect))).collect();
     }
-    let out = a.pop.closing.map(|t| 1.0 - ((now - t) / 110.0).min(1.0));
+    let out = a.pop.closing.map(|t| 1.0 - ((now - t) / (OUT - 30.0)).min(1.0));
     if pictures(&mut a.pop.live, vis, z, now, &boxes, landed, out) || !landed {
         a.dirty_win(i);
     }
@@ -414,10 +603,15 @@ fn actions(exe: &str) -> &'static [(&'static str, &'static str)] {
         _ => &[],
     }
 }
+/// the apps of the Store can't
+pub fn can_admin(path: &str) -> bool {
+    matches!(sys::ext(path).as_str(), "exe" | "lnk") || path.strip_prefix("shell:AppsFolder\\").is_some_and(|id| !id.contains('!'))
+}
 pub fn app_menu(a: &mut App, i: usize, key: &str, r: R) {
     let Some(it) = item(a, i, key) else { return };
     let from = it.wins.first().map_or(it.path.clone(), |w| w.exe.clone());
-    show(a, i, format!("menu:{key}"), What::Menu(Menu { exe: String::new(), it, recent: vec![] }), r);
+    let (path, hwnd) = (it.path.clone(), it.wins.first().map_or(0, |w| w.hwnd));
+    show(a, i, format!("menu:{key}"), What::Menu(Menu { exe: String::new(), it, recent: vec![], tasks: vec![] }), r);
     let gen = a.pop.gen;
     // its recent files: shortcuts in Windows' Recent folder, those of the kinds that app opens
     a.job(
@@ -430,6 +624,16 @@ pub fn app_menu(a: &mut App, i: usize, key: &str, r: R) {
             (exe, files)
         },
         move |a, (exe, files)| {
+            a.ask("tasks", json!({ "path": path, "exe": exe, "hwnd": hwnd }), move |a, r| {
+                let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+                let all: Vec<Task> = r.ok().and_then(|v| v.as_array().map(|l| l.iter().take(10).map(|t| Task { name: s(&t["name"]), group: s(&t["group"]), run: t.clone() }).collect())).unwrap_or_default();
+                let c = a.cursor();
+                let still = a.pop.gen == gen && a.pop.up() && !over(a, c);
+                if let (true, What::Menu(m)) = (still, &mut a.pop.what) {
+                    m.tasks = all;
+                    a.dirty();
+                }
+            });
             let mut need: Vec<String> = files.iter().map(|f| format!(".{}", sys::ext(f))).filter(|e| !a.pop.assoc.contains_key(e)).collect();
             need.sort();
             need.dedup();
@@ -569,20 +773,6 @@ pub fn of_bar(a: &mut App, e: &Ev) {
     show(a, e.win, format!("bar:{:.0}", e.x), What::Bar, rect(e.x, e.y, 0.0, 0.0));
 }
 
-/// the small player, from the song in the bar
-pub fn music(a: &mut App, i: usize, r: R) {
-    if a.pop.key == "music" {
-        return hide(a);
-    }
-    panel::close(a, "small player");
-    // pressed while it goes back into the bar: it turns round from where it is
-    let half = matches!(a.pop.what, What::Music) && a.pop.closing.is_some();
-    show(a, i, "music".into(), What::Music, r);
-    if let Some(w) = a.pop.win.filter(|_| !half) {
-        a.wins[w].ui.set("music", 0.0);
-    }
-}
-
 // ---------------------------------------------------------------- the tray
 pub fn tray(a: &mut App, i: usize, r: R) {
     if a.pop.key == "tray" {
@@ -648,28 +838,31 @@ fn menu(a: &App, cx: &Cx, v: Vec<El>) -> El {
 fn face(a: &App, i: usize, cx: &Cx) -> El {
     let (t, z) = (&a.ptheme, a.wins[i].z);
     match &a.pop.what {
-        What::None => el(Dir::Stack),
+        What::None | What::Card(_) => el(Dir::Stack),
         What::Tip(s) => text(s).size(11.0),
         What::Previews(it) => {
             let px = (40.0 * z).round() as u32;
             let app = a.icons.get(&it.path, px, true);
             let one = |w: &dock::W| {
                 let h = w.hwnd;
-                let hold = stack(app.iter().map(|p| pic(p, 40.0, 40.0).opacity(0.6)).collect()).center().h(112.0).radius(t.radius(7.0)).bg(white(0.04)).key(format!("live:{h}"));
-                col(vec![text(&w.title).size(11.0).lh(1.45).mar(0.0, 2.0, 5.0, 2.0), hold])
+                let hold = stack(app.iter().map(|p| pic(p, 40.0, 40.0).opacity(0.6)).collect()).center().h(112.0).radius(t.radius(7.0)).bg(white(0.04)).key(format!("live:{h}")).hover(move |a, _, on| peek(a, h, on)); // over the picture only: at the × the window stays where it is
+                // always in sight, so that one knows it is there; red under the pointer
+                let x = row(vec![ico("x", 14.0)]).center().sq(20.0).radius(t.radius(7.0)).color(t.dim).hbg(rgb(0xff453a)).hcolor(white(1.0)).press(0.9).key(format!("prevx:{h}")).named(format!("Close {}", w.title)).click(move |a, _| shut(a, h));
+                let head = row(vec![text(&w.title).size(11.0).lh(1.45).grow(1.0).shrink(), x]).gap(6.0).h(20.0).mar(0.0, 0.0, 5.0, 3.0);
+                col(vec![head, hold])
                     .w(196.0)
                     .pad(6.0, 6.0)
                     .radius(t.radius(if t.glass { 14.0 } else { 10.0 }))
                     .bg(if w.active { t.card_hi } else { t.card })
                     .hbg(t.card_hi)
                     .key(format!("prev:{h}"))
-                    .hover(move |a, _, on| peek(a, h, on))
                     .click(move |a, _| {
                         // the helper brings the window forward and only then ends the peek
                         a.pop.peeking = false;
                         a.tell("winact", json!({ "hwnd": h, "toggle": false }));
                         hide(a);
                     })
+                    .middle(move |a, _| shut(a, h))
             };
             row(it.wins.iter().take(6).map(one).collect()).gap(6.0)
         }
@@ -686,7 +879,25 @@ fn face(a: &App, i: usize, cx: &Cx) -> El {
                 }
                 v.push(line(t, z));
             }
-            let acts = actions(&m.exe);
+            // what the app says of itself; a few are known from before for those that say nothing
+            for (n, x) in m.tasks.iter().enumerate() {
+                if n > 0 && m.tasks[n - 1].group != x.group {
+                    v.push(line(t, z));
+                }
+                if !x.group.is_empty() && (n == 0 || m.tasks[n - 1].group != x.group) {
+                    v.push(title(t, &x.group));
+                }
+                let run = x.run.clone();
+                v.push(button(t, "zap", &x.name, &format!("mt{n}"), move |a| {
+                    sys::let_forward();
+                    a.tell("runtask", run.clone());
+                    hide(a)
+                }));
+            }
+            if !m.tasks.is_empty() {
+                v.push(line(t, z));
+            }
+            let acts = if m.tasks.is_empty() { actions(&m.exe) } else { &[] };
             for (n, (l, arg)) in acts.iter().enumerate() {
                 let exe = m.exe.clone();
                 v.push(button(t, "zap", l, &format!("ma{n}"), move |a| {
@@ -714,6 +925,13 @@ fn face(a: &App, i: usize, cx: &Cx) -> El {
                 a.open(&p);
                 hide(a)
             }));
+            if can_admin(&m.it.path) {
+                let p = m.it.path.clone();
+                v.push(button(t, "shield", "Run as administrator", "madmin", move |a| {
+                    a.open_admin(&p);
+                    hide(a)
+                }));
+            }
             v.push(button(t, "pin", if m.it.pinned { "Unpin from dock" } else { "Pin to dock" }, "mpin", move |a| {
                 pin(a, &n, &q);
                 hide(a)
@@ -778,7 +996,6 @@ fn face(a: &App, i: usize, cx: &Cx) -> El {
             }
             menu(a, cx, v)
         }
-        What::Music => media::mini(a),
         What::Bar => {
             let c = &a.cfg;
             let one = |label: &str, key: &str, opts: &[(&str, &str)], cur: &str, set: &'static str| {
@@ -897,9 +1114,9 @@ fn face(a: &App, i: usize, cx: &Cx) -> El {
                 let img = a.pop.pics.get(&hash(v["icon"].as_str().unwrap_or(""))).cloned().flatten();
                 let s = (20.0 * z).round() / z;
                 let (i1, i2) = (id.clone(), id.clone());
-                row(img.iter().map(|p: &Rc<Pic>| pic(p, s, s)).collect()).center().sq(34.0).radius(t.radius(9.0)).hbg(t.card_hi).key(format!("tray:{id}")).click(move |a, _| tray_click(a, &i1)).right(move |a, _| {
+                row(img.iter().map(|p: &Rc<Pic>| pic(p, s, s)).collect()).center().sq(34.0).radius(t.radius(9.0)).hbg(t.card_hi).key(format!("tray:{id}")).named(v["tip"].as_str().unwrap_or("")).click(move |a, _| tray_click(a, &i1)).right(move |a, _| {
                     // the program's own menu opens and this stays
-                    a.panel.tray_hold = true;
+                    a.d.lent = a.now();
                     a.tell("trayclick", json!({ "id": i2, "button": "right" }))
                 })
             };
@@ -907,32 +1124,13 @@ fn face(a: &App, i: usize, cx: &Cx) -> El {
         }
     }
 }
-/// the song in the bar grows into the small player, and the player goes back into it
-fn player(a: &App, ui: &Ui, cx: &Cx, inside: El, (vw, vh): (f32, f32), z: f32) -> (El, R) {
-    let (t, p) = (&a.ptheme, &a.pop);
-    let out = p.closing.is_some();
-    let whole = |v: f32| (v * z).round() / z;
-    let (bw, bh) = inside.natural(cx);
-    let (bw, bh, from) = (whole(bw + 0.4), whole(bh + 0.4), p.anchor);
-    let x = whole((from.mid().0 - bw / 2.0).min(vw - bw - 6.0).max(6.0));
-    let y = if below(a, from) { a.bar(p.dock).unwrap().goal.get().bottom() + shell::BELOW } else { from.y - 10.0 - bh };
-    let y = whole(y.clamp(4.0, (vh - bh).max(4.0)));
-    let k = ui.to("music", !out as u8 as f32, if out { 310.0 } else { 380.0 }, Ease::Glide);
-    let mix = |a: f32, b: f32| a + (b - a) * k;
-    let r = rect(mix(from.x, x), mix(from.y, y), mix(from.w, bw), mix(from.h, bh));
-    let q = t.radius(mix(from.h / 2.0, 22.0));
-    // the controls stay where they are and are uncovered; at the end only the cover is left, over the one in the bar
-    let shown = ((k - 0.5) / 0.4).clamp(0.0, 1.0);
-    let last = if out { (k / 0.12).min(1.0) } else { 1.0 };
-    let inside = inside.w(bw).h(bh).at(Some(y - r.y), None, None, Some(x - r.x)).opacity(shown);
-    let e = stack(vec![media::behind(a, k, q), inside]).w(r.w).h(r.h).clip().radius(q).bg(t.float).ring(0.0, t.edge).shade(8.0 * k, 22.0 * k, 0.45 * k).key("pop").hover(|_, _, _| {});
-    let e = e.at(Some(r.y), None, None, Some(r.x)).opacity(last).inert(out);
-    (stack(vec![e]), if out { R::default() } else { rect(x, y, bw, bh) })
-}
 pub fn view(a: &App, i: usize, ui: &Ui) -> (El, R) {
     let (t, p, w) = (&a.ptheme, &a.pop, &a.wins[i]);
     if matches!(p.what, What::None) {
         return (el(Dir::Stack), R::default());
+    }
+    if let What::Card(c) = p.what {
+        return grown(a, i, ui, c);
     }
     let (vw, vh) = (w.at[2] as f32 / w.z, w.at[3] as f32 / w.z);
     let cx = Cx { g: &a.g, z: w.z, ui };
@@ -943,9 +1141,6 @@ pub fn view(a: &App, i: usize, ui: &Ui) -> (El, R) {
         _ => (5.0, 5.0, if t.glass { 18.0 } else { 14.0 }),
     };
     let inside = face(a, i, &cx);
-    if matches!(p.what, What::Music) {
-        return player(a, ui, &cx, inside, (vw, vh), w.z);
-    }
     let e = stack(vec![inside]).pad(py, px).radius(t.radius(r)).bg(t.float).ring(0.0, t.edge).shade(8.0, 22.0, 0.45).key("pop").hover(|_, _, _| {});
     let whole = |v: f32| (v * w.z).round() / w.z;
     let (bw, bh) = e.natural(&cx);
@@ -964,13 +1159,14 @@ pub fn view(a: &App, i: usize, ui: &Ui) -> (El, R) {
     // the bar may change under its own menu
     let y = if down { bar.bottom() + shell::BELOW } else if of_bar && a.panel.open.is_none() { bar.y - shell::BELOW - bh } else { p.anchor.y - 10.0 - bh };
     let y = whole(y.clamp(4.0, (vh - bh).max(4.0)));
-    let come = ui.since(hash(&("pop", p.gen)), 0.0, if p.swap { 140.0 } else { 180.0 });
+    let come = ui.since(hash(&("pop", p.gen)), 0.0, if p.swap { 180.0 } else { 260.0 });
     let k = Ease::Glide.at(come);
     let (op, dy, s) = match p.closing {
         Some(t0) => {
             ui.keep();
-            let g = (((a.now() - t0) / 120.0) as f32).min(1.0);
-            (1.0 - g, 6.0 * Ease::Exit.at(g), 1.0 - 0.02 * g)
+            let g = (((a.now() - t0) / OUT) as f32).min(1.0);
+            let k = g * g * (3.0 - 2.0 * g);
+            (1.0 - k, 8.0 * k, 1.0 - 0.04 * k)
         }
         None if p.swap => (k, 0.0, 1.0),
         None => (k, 8.0 * (1.0 - k), 0.96 + 0.04 * k),

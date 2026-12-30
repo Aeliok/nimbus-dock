@@ -51,6 +51,7 @@ impl R {
 }
 
 /// a picture in memory: premultiplied BGRA
+#[derive(Clone)]
 pub struct Pic {
     pub w: u32,
     pub h: u32,
@@ -117,7 +118,7 @@ pub struct Gfx {
     round: ID2D1StrokeStyle1,
     gpu: RefCell<Option<Gpu>>,
     texts: RefCell<HashMap<TextKey, Text>>,
-    icons: RefCell<HashMap<&'static str, Rc<Vec<Shape>>>>,
+    icons: RefCell<HashMap<(&'static str, u8), Rc<Vec<Shape>>>>,
     fonts: [HSTRING; 3],
     frame: std::cell::Cell<u64>,
 }
@@ -259,8 +260,7 @@ impl Gfx {
         Ok(())
     }
     /// one frame: `f` draws in units of `zoom` real pixels; `hdr`: how bright white is on an HDR screen
-    /// `every`: how many refreshes of the screen it stays for
-    pub fn draw(&self, s: &mut Surface, zoom: f32, hdr: Option<f32>, every: u32, f: impl FnOnce(&Painter)) -> Result<()> {
+    pub fn draw(&self, s: &mut Surface, zoom: f32, hdr: Option<f32>, f: impl FnOnce(&Painter)) -> Result<()> {
         if self.reshape(s, s.w, s.h, hdr.is_some()).is_err() {
             return Err(E_FAIL.into()); // everything is made again
         }
@@ -280,7 +280,7 @@ impl Gfx {
         if let (Some(w), Some(plain), Some(to)) = (hdr, &s.plain, &s.bmp) {
             self.lighten(plain, to, w)?;
         }
-        unsafe { s.chain.Present(every, DXGI_PRESENT(0)).ok() }
+        unsafe { s.chain.Present(1, DXGI_PRESENT(0)).ok() }
     }
     /// an ordinary frame becomes HDR light (hdr.rs)
     fn lighten(&self, from: &ID2D1Bitmap1, to: &ID2D1Bitmap1, white: f32) -> Result<()> {
@@ -312,7 +312,7 @@ impl Gfx {
         unsafe {
             dc.BeginDraw();
             dc.Clear(Some(&D2D1_COLOR_F::default()));
-            let p = Painter { g: self, dc: dc.clone(), z: zoom, m: RefCell::new(vec![Matrix3x2::scale(zoom, zoom)]), op: RefCell::new(vec![1.0]), halo: Default::default() };
+            let p = Painter { g: self, dc: dc.clone(), z: zoom, m: RefCell::new(vec![Matrix3x2::scale(zoom, zoom)]), op: RefCell::new(vec![1.0]) };
             dc.SetTransform(&p.m.borrow()[0]);
             f(&p);
             dc.EndDraw(None, None)?;
@@ -452,16 +452,37 @@ impl Gfx {
     }
 
     // ------------------------------------------------------------ icons
-    fn icon(&self, name: &str) -> Option<Rc<Vec<Shape>>> {
-        let (key, svg) = crate::icons_data::ICONS.iter().find(|(n, _)| *n == name)?;
-        if let Some(i) = self.icons.borrow().get(key) {
+    /// `line`: how thick its lines are to be, on the grid of 24
+    fn icon(&self, name: &str, line: f32) -> Option<Rc<Vec<Shape>>> {
+        let of = |l: &'static [(&'static str, &'static str)]| l.iter().find(|(n, _)| *n == name);
+        let ((key, svg), solid) = of(crate::icons_circum::CIRCUM).map(|i| (i, true)).or_else(|| of(crate::icons_data::ICONS).map(|i| (i, false)))?;
+        // the filled ones are one unit thick by themselves
+        let more = if solid { ((line - 1.0).clamp(0.0, 0.6) * 20.0).round() as u8 } else { 0 };
+        if let Some(i) = self.icons.borrow().get(&(*key, more)) {
             return Some(i.clone());
         }
-        let v = Rc::new(crate::svg::parse(svg).into_iter().filter_map(|e| unsafe { self.shape(&e).ok() }).collect::<Vec<_>>());
-        self.icons.borrow_mut().insert(key, v.clone());
+        let one = |mut e: crate::svg::Elem| unsafe {
+            e.fill |= solid;
+            let Shape::Geo { g, fill, op } = self.shape(&e, solid).ok()?;
+            let g = if more > 0 { self.thicker(&g, more as f32 / 20.0).unwrap_or(g) } else { g };
+            Some(Shape::Geo { g, fill, op })
+        };
+        let v = Rc::new(crate::svg::parse(svg).into_iter().filter_map(one).collect::<Vec<_>>());
+        self.icons.borrow_mut().insert((*key, more), v.clone());
         Some(v)
     }
-    unsafe fn shape(&self, e: &crate::svg::Elem) -> Result<Shape> {
+    /// the shape and a line around it, as one: drawn see-through, nothing shows twice
+    unsafe fn thicker(&self, g: &ID2D1Geometry, by: f32) -> Result<ID2D1Geometry> {
+        let (edge, all) = (self.d2d.CreatePathGeometry()?, self.d2d.CreatePathGeometry()?);
+        let k = edge.Open()?;
+        g.Widen(by, &self.round, None, 0.01, &k)?;
+        k.Close()?;
+        let k = all.Open()?;
+        g.CombineWithGeometry(&edge, D2D1_COMBINE_MODE_UNION, None, 0.01, &k)?;
+        k.Close()?;
+        all.cast()
+    }
+    unsafe fn shape(&self, e: &crate::svg::Elem, solid: bool) -> Result<Shape> {
         use crate::svg::{Kind, Seg};
         let g: ID2D1Geometry = match &e.kind {
             Kind::Rect { x, y, w, h, r } => {
@@ -471,6 +492,9 @@ impl Gfx {
             Kind::Path(segs) => {
                 let p = self.d2d.CreatePathGeometry()?;
                 let k = p.Open()?;
+                if solid {
+                    k.SetFillMode(D2D1_FILL_MODE_WINDING);
+                }
                 let v = |a: &(f32, f32)| Vector2::new(a.0 + e.shift.0, a.1 + e.shift.1);
                 let mut open = false;
                 for s in segs {
@@ -576,8 +600,6 @@ pub struct Painter<'a> {
     pub z: f32,
     m: RefCell<Vec<Matrix3x2>>,
     op: RefCell<Vec<f32>>,
-    /// a soft edge behind the words, where the background shows through
-    pub halo: std::cell::Cell<Option<C>>,
 }
 impl Painter<'_> {
     fn brush(&self, c: C) -> Option<ID2D1SolidColorBrush> {
@@ -655,6 +677,37 @@ impl Painter<'_> {
             drop(std::mem::ManuallyDrop::into_inner(p.geometricMask));
         }
     }
+    /// clipped to a shape with these corners
+    pub fn clip_shape(&self, pts: &[(f32, f32)], f: impl FnOnce()) {
+        let v: Vec<Vector2> = pts.iter().map(|p| Vector2::new(p.0, p.1)).collect();
+        let Some((first, rest)) = v.split_first() else { return };
+        let g = (|| unsafe {
+            let g = self.g.d2d.CreatePathGeometry().ok()?;
+            let o = g.Open().ok()?;
+            o.BeginFigure(*first, D2D1_FIGURE_BEGIN_FILLED);
+            o.AddLines(rest);
+            o.EndFigure(D2D1_FIGURE_END_CLOSED);
+            o.Close().ok()?;
+            g.cast::<ID2D1Geometry>().ok()
+        })();
+        let Some(g) = g else { return };
+        let far = |k: fn(f32, f32) -> f32, i: usize| pts.iter().map(|p| if i == 0 { p.0 } else { p.1 }).reduce(k).unwrap_or(0.0);
+        let p = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F { left: far(f32::min, 0), top: far(f32::min, 1), right: far(f32::max, 0), bottom: far(f32::max, 1) },
+            geometricMask: std::mem::ManuallyDrop::new(Some(g)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe {
+            self.dc.PushLayer(&p, None);
+            f();
+            self.dc.PopLayer();
+        }
+        drop(std::mem::ManuallyDrop::into_inner(p.geometricMask));
+    }
     /// only outside a rounded shape
     pub fn outside(&self, r: R, radii: (f32, f32), f: impl FnOnce()) {
         unsafe {
@@ -693,6 +746,28 @@ impl Painter<'_> {
                 D2D1_GRADIENT_STOP { position: 1.0, color: a(if right > 0.0 { 0.0 } else { 1.0 }) },
             ];
             let Some(b) = self.linear(&st, (r.x, r.y), (r.right(), r.y)) else { return f() };
+            self.masked(r, b, f);
+        }
+    }
+    /// seen as much as `pts` say (where, how much), softly from one to the next; along x when `across`, else along y
+    pub fn mask(&self, r: R, across: bool, pts: &[(f32, f32)], f: impl FnOnce()) {
+        let (Some(a), Some(z)) = (pts.first(), pts.last()) else { return f() };
+        let long = (z.0 - a.0).max(0.01);
+        let stop = |x: f32, v: f32| D2D1_GRADIENT_STOP { position: ((x - a.0) / long).clamp(0.0, 1.0), color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: v } };
+        let mut st = vec![stop(a.0, a.1)];
+        for w in pts.windows(2) {
+            // slow at both ends, so that neither can be told
+            let steps = if w[0].1 == w[1].1 { 1 } else { 6 };
+            st.extend((1..=steps).map(|n| n as f32 / steps as f32).map(|k| stop(w[0].0 + (w[1].0 - w[0].0) * k, w[0].1 + (w[1].1 - w[0].1) * k * k * (3.0 - 2.0 * k))));
+        }
+        let (from, to) = if across { ((a.0, r.y), (z.0, r.y)) } else { ((r.x, a.0), (r.x, z.0)) };
+        match unsafe { self.linear(&st, from, to) } {
+            Some(b) => self.masked(r, b, f),
+            None => f(),
+        }
+    }
+    fn masked(&self, r: R, b: ID2D1LinearGradientBrush, f: impl FnOnce()) {
+        unsafe {
             let p = D2D1_LAYER_PARAMETERS1 {
                 contentBounds: r.d2d(),
                 geometricMask: std::mem::ManuallyDrop::new(None),
@@ -856,15 +931,6 @@ impl Painter<'_> {
             }
         }
     }
-    /// light falling on the top of a shape, gone at `h` from there
-    pub fn sheen(&self, r: R, radii: (f32, f32), h: f32, c: C) {
-        unsafe {
-            let st = [D2D1_GRADIENT_STOP { position: 0.0, color: col(c) }, D2D1_GRADIENT_STOP { position: 1.0, color: col(c.a(0.0)) }];
-            if let (Some(g), Some(b)) = (self.outline(self.snap(r), radii), self.linear(&st, (r.x, r.y), (r.x, r.y + h))) {
-                self.dc.FillGeometry(&g, &b, None);
-            }
-        }
-    }
     /// Light around a line through many points, as `lit` does around a box: strongest at `at`, gone `reach` away.
     /// `strokes`: how wide and how strong, one over the other
     pub fn curve_lit(&self, pts: &[(f32, f32)], at: (f32, f32), reach: f32, c: C, strokes: &[(f32, f32)]) {
@@ -973,9 +1039,6 @@ impl Painter<'_> {
         }
         // baselines on whole pixels: letters don't blur
         let y = (r.y * self.z).round() / self.z;
-        if let Some(b) = self.halo.get().and_then(|h| self.brush(h)) {
-            self.g.text(s, f, r.w, |t| unsafe { self.dc.DrawTextLayout(Vector2::new(r.x, y + self.px()), &t.lay, &b, D2D1_DRAW_TEXT_OPTIONS_NONE) });
-        }
         let Some(b) = self.brush(c) else { return };
         self.g.text(s, f, r.w, |t| unsafe {
             let opt = if f.face == 1 || f.lines == 0 { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT } else { D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP };
@@ -988,9 +1051,9 @@ impl Painter<'_> {
         (if (n - 24.0).abs() <= 4.0 { 24.0 } else { n }) / z
     }
     pub fn icon(&self, name: &str, s: f32, cx: f32, cy: f32, c: C) {
-        let (Some(i), Some(b)) = (self.g.icon(name), self.brush(c)) else { return };
         let box_ = Self::ico_size(self.z, s);
         let line = (1.5f32).max(1.08 * self.z).max((0.95 + (s - 18.0).max(0.0) * 0.022) * self.z) * 24.0 / (box_ * self.z);
+        let (Some(i), Some(b)) = (self.g.icon(name, line), self.brush(c)) else { return };
         let q = |v: f32| (v * self.z).round() / self.z;
         let k = box_ / 24.0;
         self.with_matrix(Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: q(cx - box_ / 2.0), M32: q(cy - box_ / 2.0) }, || unsafe {
@@ -1006,7 +1069,29 @@ impl Painter<'_> {
     }
     /// a rounded window onto a picture that covers `whole`
     pub fn through(&self, p: &Img, whole: R, r: R, radii: (f32, f32)) {
-        let (Some(b), Some(g)) = (self.g.bitmap(p), unsafe { self.outline(self.snap(r), radii) }) else { return };
+        if let Some(g) = unsafe { self.outline(self.snap(r), radii) } {
+            self.seen(p, whole, &g);
+        }
+    }
+    /// the same through a shape with these corners, which is then tinted
+    pub fn through_shape(&self, p: Option<(&Img, R)>, pts: &[(f32, f32)], c: C) {
+        let v: Vec<Vector2> = pts.iter().map(|p| Vector2::new(p.0, p.1)).collect();
+        unsafe {
+            let (Some(b), Ok(g)) = (self.brush(c), self.g.d2d.CreatePathGeometry()) else { return };
+            let (Some((first, rest)), Ok(o)) = (v.split_first(), g.Open()) else { return };
+            o.BeginFigure(*first, D2D1_FIGURE_BEGIN_FILLED);
+            o.AddLines(rest);
+            o.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if o.Close().is_ok() {
+                if let Some((p, whole)) = p {
+                    self.seen(p, whole, &g);
+                }
+                self.dc.FillGeometry(&g, &b, None);
+            }
+        }
+    }
+    fn seen<G: Param<ID2D1Geometry>>(&self, p: &Img, whole: R, g: G) {
+        let Some(b) = self.g.bitmap(p) else { return };
         let k = (whole.w / p.w as f32).max(whole.h / p.h as f32);
         let (cx, cy) = whole.mid();
         let t = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx - p.w as f32 * k / 2.0, M32: cy - p.h as f32 * k / 2.0 };
@@ -1015,7 +1100,7 @@ impl Painter<'_> {
             if let Ok(br) = self.dc.CreateBitmapBrush(&b, Some(&bp), None) {
                 br.SetTransform(&t);
                 br.SetOpacity(self.opacity());
-                self.dc.FillGeometry(&g, &br, None);
+                self.dc.FillGeometry(g, &br, None);
             }
         }
     }
@@ -1116,7 +1201,7 @@ mod tests {
                     if i > 0 {
                         let _ = dup.ReleaseFrame();
                     }
-                    g.draw(&mut s, 1.0, hdr, 1, |p| cols.iter().enumerate().for_each(|(i, c)| p.fill(rect(i as f32 * 40.0, 0.0, 40.0, 40.0), 0.0, *c))).unwrap();
+                    g.draw(&mut s, 1.0, hdr, |p| cols.iter().enumerate().for_each(|(i, c)| p.fill(rect(i as f32 * 40.0, 0.0, 40.0, 40.0), 0.0, *c))).unwrap();
                     std::thread::sleep(std::time::Duration::from_millis(30));
                     let _ = dup.AcquireNextFrame(500, &mut info, &mut res);
                 }

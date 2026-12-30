@@ -149,6 +149,13 @@ fn path(d: &str) -> Vec<Seg> {
                 last = Some(b);
                 p = c;
             }
+            b'Q' => {
+                // the same curve, written as a cubic one
+                let (q, c) = (pt!(), pt!());
+                let to = |e: (f32, f32)| (e.0 + (q.0 - e.0) * 2.0 / 3.0, e.1 + (q.1 - e.1) * 2.0 / 3.0);
+                out.push(Seg::Cubic(to(p), to(c), c));
+                p = c;
+            }
             b'A' => {
                 let (Some(rx), Some(ry), Some(rot), Some(large), Some(sweep)) = (n.num(), n.num(), n.num(), n.flag(), n.flag()) else { break };
                 p = pt!();
@@ -170,7 +177,8 @@ mod tests {
     use super::*;
     #[test]
     fn every_icon_is_understood() {
-        for (n, s) in crate::icons_data::ICONS {
+        for (n, s) in crate::icons_data::ICONS.iter().chain(crate::icons_circum::CIRCUM) {
+            assert!(!s.split(" d=\"").skip(1).any(|d| d[..d.find('"').unwrap()].contains(['T', 't', 'e', 'E'])), "{n}: a curve that isn't known");
             let e = parse(s);
             assert_eq!(e.len(), s.matches("<path").count() + s.matches("<rect").count() + s.matches("<circle").count(), "{n}");
             for x in e {

@@ -25,6 +25,7 @@ pub struct Ev {
     pub phase: Phase,
     pub delta: f32,
     pub shift: bool,
+    pub ctrl: bool,
 }
 impl Ev {
     /// position along the element, 0 to 1
@@ -69,6 +70,10 @@ pub struct El {
     pub body: Body,
     pub kids: Vec<El>,
     pub key: Option<String>,
+    /// what it is, for who can't see it; without one its own words say it
+    pub label: Option<String>,
+    /// a switch: on or off
+    pub on: Option<bool>,
     pub w: Option<f32>,
     pub h: Option<f32>,
     pub min_w: f32,
@@ -105,6 +110,8 @@ pub struct El {
     pub scroll: Option<bool>, // true: down, false: sideways
     pub fade: bool,
     pub enter: Option<(u32, f32)>,
+    /// and from where: dx, dy, scale, and how long it takes
+    way: (f32, f32, f32, f32),
     pub stretch_rows: bool,
     pub click: Option<Act>,
     pub right: Option<Act>,
@@ -117,6 +124,8 @@ pub struct El {
     pub inert: bool,
     /// bottom corners, when they differ from the top ones
     pub radius_b: Option<f32>,
+    /// clipped to this shape instead of its own box
+    pub cut: Option<Vec<(f32, f32)>>,
     pub rect: R,
     memo: RefCell<Vec<Memo>>,
 }
@@ -127,6 +136,8 @@ pub fn el(dir: Dir) -> El {
         body: Body::None,
         kids: Vec::new(),
         key: None,
+        label: None,
+        on: None,
         w: None,
         h: None,
         min_w: 0.0,
@@ -159,6 +170,7 @@ pub fn el(dir: Dir) -> El {
         scroll: None,
         fade: false,
         enter: None,
+        way: (0.0, 6.0, 1.0, 340.0),
         stretch_rows: false,
         click: None,
         right: None,
@@ -169,6 +181,7 @@ pub fn el(dir: Dir) -> El {
         off: false,
         inert: false,
         radius_b: None,
+        cut: None,
         rect: R::default(),
         memo: RefCell::new(Vec::new()),
     }
@@ -315,6 +328,14 @@ impl El {
         self.key = Some(k.into());
         self
     }
+    pub fn named(mut self, s: impl Into<String>) -> El {
+        self.label = Some(s.into());
+        self
+    }
+    pub fn state(mut self, on: bool) -> El {
+        self.on = Some(on);
+        self
+    }
     pub fn cover(mut self) -> El {
         if let Body::Pic(_, c) = &mut self.body {
             *c = true;
@@ -338,6 +359,10 @@ impl El {
     /// comes in from a little below the first time it is seen; `gen` starts it over, `delay` in ms
     pub fn enter(mut self, gen: u32, delay: f32) -> El {
         self.enter = Some((gen, delay));
+        self
+    }
+    pub fn way(mut self, way: (f32, f32, f32, f32)) -> El {
+        self.way = way;
         self
     }
     pub fn on_hover(mut self) -> El {
@@ -614,10 +639,12 @@ impl El {
         }
         let (mut dx, mut dy, mut k) = self.shift;
         if let Some((gen, delay)) = self.enter {
-            let t = ui.since(id ^ 3 ^ ((gen as u64) << 32), delay, 340.0);
-            let e = Ease::Glide.at(t);
+            let (x, y, s, ms) = self.way;
+            let e = if ui.frozen.get() { 1.0 } else { Ease::Glide.at(ui.since(id ^ 3 ^ ((gen as u64) << 32), delay, ms)) };
             op *= e;
-            dy += 6.0 * (1.0 - e);
+            dx += x * (1.0 - e);
+            dy += y * (1.0 - e);
+            k *= s + (1.0 - s) * e;
         }
         if self.press != 1.0 {
             k *= 1.0 + (self.press - 1.0) * ui.to_id(id ^ 4, ui.pressed(id) as u8 as f32, 160.0, Ease::Glide);
@@ -686,6 +713,9 @@ impl El {
                 }
             }
         };
+        if let Some(cut) = &self.cut {
+            return p.clip_shape(cut, || kids(view));
+        }
         if !self.clip {
             return kids(view);
         }
@@ -798,6 +828,38 @@ struct Anim {
     ease: Ease,
     seen: u64,
 }
+/// A weight on a spring: it leaves slowly, lands softly, and keeps its speed when the goal changes on the way
+#[derive(Default)]
+struct Spring {
+    pos: f32,
+    to: f32,
+    /// per ms
+    speed: f32,
+    /// how long the way was: what is left is measured against it
+    span: f32,
+    seen: u64,
+}
+impl Spring {
+    /// `ms`: about how long it takes; `damp`: 1 stops there, a little less goes slightly past it and comes back
+    fn step(&mut self, dt: f32, ms: f32, damp: f32) {
+        let (x, v, w) = (self.pos - self.to, self.speed, std::f32::consts::TAU / ms);
+        let (x, v) = if damp >= 1.0 {
+            let (k, e) = ((v + w * x) * dt, (-w * dt).exp());
+            ((x + k) * e, (v - w * k) * e)
+        } else {
+            let (d, z) = (w * (1.0 - damp * damp).sqrt(), w * damp);
+            let ((s, c), e, b) = ((d * dt).sin_cos(), (-z * dt).exp(), (v + z * x) / d);
+            (e * (x * c + b * s), e * ((b * d - z * x) * c - (x * d + z * b) * s))
+        };
+        (self.pos, self.speed) = (self.to + x, v);
+        if x.abs() < 0.0006 * self.span && v.abs() * 16.0 < 0.0006 * self.span {
+            (self.pos, self.speed) = (self.to, 0.0);
+        }
+    }
+    fn rests(&self) -> bool {
+        self.pos == self.to && self.speed == 0.0
+    }
+}
 #[derive(Default)]
 struct Scroll {
     pos: f32,
@@ -842,18 +904,29 @@ impl Scroll {
 const REACH: f32 = 130.0;
 
 /// what a window remembers from one frame to the next
+/// "Animation effects" are off in Windows' own settings: here too things go straight to their place
+pub static STILL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn still() -> bool {
+    STILL.load(std::sync::atomic::Ordering::Relaxed)
+}
 #[derive(Default)]
 pub struct Ui {
     pub now: Cell<f64>, // ms
+    /// what is being drawn has already gone: nothing of it comes in again
+    pub frozen: Cell<bool>,
     dt: Cell<f32>,
     frame: Cell<u64>,
     anims: RefCell<HashMap<u64, Anim>>,
+    springs: RefCell<HashMap<u64, Spring>>,
     first: RefCell<HashMap<u64, (f64, u64)>>,
     scrolls: RefCell<HashMap<String, Scroll>>,
     /// something is still moving: another frame is needed
     pub moving: Cell<bool>,
     /// only something slow is moving, for as long as it's shown: fewer frames will do
-    pub calm: Cell<bool>,
+    /// (how many ms until the next one, 0: there is none)
+    pub calm: Cell<f64>,
+    /// its next frame is already asked for
+    pub waits: Cell<bool>,
     pub over: RefCell<Vec<u64>>,
     pub held: Cell<u64>,
     pub mouse: Cell<Option<(f32, f32)>>,
@@ -896,12 +969,13 @@ impl Ui {
         self.dt.set(((now - self.now.get()) as f32).clamp(1.0, 34.0));
         self.now.set(now);
         self.moving.set(false);
-        self.calm.set(false);
+        self.calm.set(0.0);
         self.follow();
         let n = self.frame.get() + 1;
         self.frame.set(n);
         if n % 512 == 0 {
             self.anims.borrow_mut().retain(|_, a| a.seen + 600 > n);
+            self.springs.borrow_mut().retain(|_, a| a.seen + 600 > n);
             self.first.borrow_mut().retain(|_, a| a.1 + 600 > n);
         }
     }
@@ -916,7 +990,7 @@ impl Ui {
         self.to_id(hash(key), to, ms, ease)
     }
     pub fn to_id(&self, id: u64, to: f32, ms: f32, ease: Ease) -> f32 {
-        let now = self.now.get();
+        let (now, ms) = (self.now.get(), if still() { 1.0 } else { ms });
         let mut m = self.anims.borrow_mut();
         let a = m.entry(id).or_insert(Anim { from: to, to, start: 0.0, dur: 1.0, ease, seen: 0 });
         a.seen = self.frame.get();
@@ -937,13 +1011,39 @@ impl Ui {
     pub fn set(&self, key: &str, v: f32) {
         self.anims.borrow_mut().insert(hash(key), Anim { from: v, to: v, start: 0.0, dur: 1.0, ease: Ease::Linear, seen: self.frame.get() });
     }
+    /// the size and the place of what grows and shrinks
+    pub fn spring(&self, key: &str, to: f32, ms: f32, damp: f32) -> f32 {
+        let (mut m, n) = (self.springs.borrow_mut(), self.frame.get());
+        let s = m.entry(hash(key)).or_insert(Spring { pos: to, to, seen: n, ..Default::default() });
+        let again = std::mem::replace(&mut s.seen, n) == n;
+        if still() {
+            (s.pos, s.to, s.speed) = (to, to, 0.0);
+            return to;
+        }
+        let rested = s.rests();
+        if s.to != to {
+            (s.to, s.span) = (to, (s.pos - to).abs().max(if rested { 0.0 } else { s.span }));
+        }
+        // it leaves from the next frame: the time since the last one was a pause
+        if !rested && !again {
+            s.step(self.dt.get(), ms, damp);
+        }
+        if !s.rests() {
+            self.moving.set(true);
+        }
+        s.pos
+    }
+    /// there at once
+    pub fn jump(&self, key: &str, v: f32) {
+        self.springs.borrow_mut().insert(hash(key), Spring { pos: v, to: v, seen: self.frame.get(), ..Default::default() });
+    }
     /// how far along (0 to 1) since something was first seen
     pub fn since(&self, id: u64, delay: f32, ms: f32) -> f32 {
         let now = self.now.get();
         let mut m = self.first.borrow_mut();
         let e = m.entry(id).or_insert((now, 0));
         e.1 = self.frame.get();
-        let t = (((now - e.0) as f32 - delay) / ms).clamp(0.0, 1.0);
+        let t = if still() { 1.0 } else { (((now - e.0) as f32 - delay) / ms).clamp(0.0, 1.0) };
         if t < 1.0 {
             self.moving.set(true);
         }
@@ -956,8 +1056,9 @@ impl Ui {
     pub fn keep(&self) {
         self.moving.set(true);
     }
-    pub fn keep_calm(&self) {
-        self.calm.set(true);
+    pub fn keep_calm(&self, ms: f64) {
+        let was = self.calm.get();
+        self.calm.set(if was > 0.0 { was.min(ms) } else { ms });
     }
 
     fn scroll_to(&self, key: &str, max: f32) -> f32 {
@@ -1161,6 +1262,33 @@ mod tests {
         let at = s.pos;
         s.wheel(-96.0, 30.0);
         assert!(s.target < at);
+    }
+    #[test]
+    fn a_spring_leaves_softly_and_lands() {
+        let ui = Ui::default();
+        let mut now = 1000.0;
+        let mut go = |to: f32, damp: f32| {
+            now += 4.0;
+            ui.begin(now);
+            ui.spring("s", to, 400.0, damp)
+        };
+        assert_eq!(go(0.0, 1.0), 0.0);
+        assert_eq!(go(100.0, 1.0), 0.0); // the pause before is not counted
+        let (mut was, mut step, mut most) = (0.0, 0.0f32, 0.0f32);
+        for n in 0..200 {
+            let v = go(100.0, 1.0);
+            assert!(v >= was - 1e-3 && v <= 100.0, "{n}: {v}");
+            most = most.max((v - was - step).abs()); // the speed never jumps
+            (step, was) = (v - was, v);
+        }
+        assert_eq!(was, 100.0);
+        assert!(most < 0.6, "{most}");
+        // turned round halfway it slows down before it goes back
+        (0..20).for_each(|_| _ = go(0.0, 1.0));
+        let (a, b) = (go(0.0, 1.0), go(100.0, 1.0));
+        assert!(b < a);
+        let top = (0..200).map(|_| go(100.0, 0.85)).fold(0.0, f32::max);
+        assert!(top > 100.0 && top < 104.0 && go(100.0, 0.85) == 100.0, "{top}");
     }
     #[test]
     fn an_animation_turns_round_where_it_is() {

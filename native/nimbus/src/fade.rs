@@ -452,7 +452,7 @@ mod tests {
             let h = crate::app::make_window(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("fake")).unwrap();
             SetWindowPos(h, Some(HWND_TOPMOST), 100, 100, 1600, 900, SWP_NOACTIVATE | SWP_SHOWWINDOW).unwrap();
             let mut s = g.surface(h, 1600, 900).unwrap();
-            let mut show = |i: usize| (0..3).for_each(|_| g.draw(&mut s, 1.0, white, 1, |p| p.image(&pics[i], rect(0.0, 0.0, 1600.0, 900.0), true, 0.0)).unwrap());
+            let mut show = |i: usize| (0..3).for_each(|_| g.draw(&mut s, 1.0, white, |p| p.image(&pics[i], rect(0.0, 0.0, 1600.0, 900.0), true, 0.0)).unwrap());
 
             let mut d3d = None;
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None).unwrap();

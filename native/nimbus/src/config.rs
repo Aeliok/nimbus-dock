@@ -23,6 +23,9 @@ macro_rules! config {
         pub struct Config {
             pub raw: Map<String, Value>,
             pub scale: f32,
+            /// 0 to 1, for black and white and for the blurred one: each keeps its own
+            pub transparency: f32,
+            pub glass_transparency: f32,
             pub notif_seen: i64,
             pub pinned: Vec<Pin>,
             pub reminders: Vec<Reminder>,
@@ -41,13 +44,14 @@ macro_rules! config {
 }
 config! {
     text {
-        layout "layout", theme "theme", material "material", visibility "visibility", top_visibility "topVisibility", bar_size "barSize", corners "corners", accent "accent", accent_color "accentColor",
+        layout "layout", theme "theme", blur "blur", visibility "visibility", top_visibility "topVisibility", bar_size "barSize", corners "corners", accent "accent", accent_color "accentColor",
         icon_theme "iconTheme", controls "controls", start_view "startView", wall_scroll "wallScroll", city "city", wall_folder "wallFolder",
     }
     flag {
         hide_taskbar "hideTaskbar", snap_edge "snapEdge", reserve_space "reserveSpace", island "island", osd "osd", autostart "autostart",
         nimbus_banners "nimbusBanners", multi_monitor "multiMonitor", win_keys "winKeys", alt_tab "altTab", safe_mode "safeMode", kb_hook "kbHook",
-        explorer_hook "explorerHook", click_rescue "clickRescue", hdr "hdr", bar_float "barFloat", start_center "startCenter", big_covers "bigCovers", bar_color "barColor",
+        explorer_hook "explorerHook", click_rescue "clickRescue", hdr "hdr", bar_float "barFloat", start_center "startCenter", big_covers "bigCovers",
+        bar_islands "barIslands", bar_cpu "barCpu", bar_ram "barRam", bar_weather "barWeather", bar_vol "barVol", bar_title "barTitle",
     }
     list { stacks "stacks", start_pins "startPins", ics_urls "icsUrls", clip_pins "clipPins", emoji_recent "emojiRecent", }
 }
@@ -57,8 +61,8 @@ fn strings(v: &Value) -> Vec<String> {
 
 const CHOICES: &[(&str, &[&str])] = &[
     ("layout", &["floating", "notch", "top", "bottom"]),
-    ("theme", &["nimbus", "glass", "glasslight"]),
-    ("material", &["solid", "smoked", "album"]),
+    ("theme", &["nimbus", "white", "glass"]),
+    ("blur", &["mica", "clear", "frost"]),
     ("visibility", &["smart", "always", "hover"]),
     ("topVisibility", &["smart", "always", "hover"]),
     ("barSize", &["thin", "normal", "tall"]),
@@ -86,7 +90,7 @@ fn defaults() -> Map<String, Value> {
     .map(|(n, p)| json!({ "name": n, "path": p }))
     .collect();
     let v = json!({
-        "layout": "floating", "theme": "nimbus", "material": "solid", "visibility": "smart", "topVisibility": "always", "barSize": "normal", "barFloat": false, "startCenter": false, "bigCovers": false, "corners": "default", "scale": 1, "accent": "blue", "accentColor": "#8b6cff", "accentPicked": false,
+        "layout": "floating", "theme": "nimbus", "blur": "mica", "transparency": 0.0, "glassTransparency": 0.5, "visibility": "smart", "topVisibility": "always", "barSize": "normal", "barFloat": false, "barIslands": false, "barCpu": false, "barRam": false, "barWeather": false, "barVol": false, "barTitle": false, "startCenter": false, "bigCovers": false, "corners": "default", "scale": 1, "accent": "blue", "accentColor": "#8b6cff", "accentPicked": false,
         "iconTheme": "original", "controls": "icons", "startView": "category", "wallScroll": "vertical",
         "hideTaskbar": true, "snapEdge": false, "reserveSpace": false, "island": true, "osd": true, "autostart": true, "nimbusBanners": true, "multiMonitor": true,
         "winKeys": true, "altTab": true, "safeMode": false, "kbHook": true, "explorerHook": true, "clickRescue": true, "hdr": true,
@@ -105,6 +109,13 @@ impl Config {
     pub fn checked(saved: Map<String, Value>) -> Config {
         let def = defaults();
         let mut raw = saved;
+        // the looks of before 0.9.1 that are gone become the nearest of those there are
+        if raw.get("theme").is_some_and(|t| t == "glasslight") {
+            raw.insert("theme".into(), json!("white"));
+        }
+        if raw.remove("material").is_some_and(|m| m == "smoked") && !raw.contains_key("transparency") {
+            raw.insert("transparency".into(), json!(0.4));
+        }
         for (k, d) in &def {
             if raw.get(k).is_none_or(|v| std::mem::discriminant(v) != std::mem::discriminant(d)) {
                 raw.insert(k.clone(), d.clone());
@@ -115,20 +126,21 @@ impl Config {
                 raw.insert(k.to_string(), def[*k].clone());
             }
         }
-        // buttons that followed the icons, and the bar that followed the buttons: now each has its own choice
+        // buttons that followed the icons: now each has its own choice
         if raw["controls"] == "icons" {
             raw.insert("controls".into(), raw["iconTheme"].clone());
         }
-        if !raw.get("barColor").is_some_and(Value::is_boolean) {
-            let on = raw["controls"] == "themed" && raw.get("tintGround").is_none_or(|v| *v != false);
-            raw.insert("barColor".into(), json!(on));
-        }
+        raw.remove("barColor");
         raw.remove("tintGround");
         if !raw["accentColor"].as_str().is_some_and(|c| crate::color::C::hex(c).is_some()) {
             raw.insert("accentColor".into(), def["accentColor"].clone());
         }
         if !raw["scale"].as_f64().is_some_and(|s| (0.75..=2.0).contains(&s)) {
             raw.insert("scale".into(), json!(1));
+        }
+        for k in ["transparency", "glassTransparency"] {
+            let v = raw[k].as_f64().unwrap_or(0.0).clamp(0.0, 1.0);
+            raw.insert(k.into(), json!(v));
         }
         let mut c = Config { raw, ..Default::default() };
         c.fill();
@@ -154,7 +166,8 @@ impl Config {
             })
             .collect();
         c.dismissed = list("dismissedNotifs").iter().filter_map(|v| v.as_f64().map(|x| x as i64)).collect();
-        c.scale = c.raw["scale"].as_f64().unwrap_or(1.0) as f32;
+        let num = |k: &str| c.raw[k].as_f64().unwrap_or(1.0) as f32;
+        (c.scale, c.transparency, c.glass_transparency) = (num("scale"), num("transparency"), num("glassTransparency"));
         c.notif_seen = c.raw["notifSeen"].as_f64().unwrap_or(0.0) as i64;
         c
     }
@@ -198,7 +211,9 @@ impl Config {
 
     pub fn load(dir: &Path) -> Config {
         let (file, bak) = (dir.join("config.json"), dir.join("config.bak.json"));
-        let read = |p: &PathBuf| match serde_json::from_slice::<Value>(&std::fs::read(p).map_err(|e| e.to_string())?) {
+        // an editor may have put its mark at the beginning
+        let plain = |b: Vec<u8>| b.strip_prefix(b"\xEF\xBB\xBF").map(<[u8]>::to_vec).unwrap_or(b);
+        let read = |p: &PathBuf| match serde_json::from_slice::<Value>(&plain(std::fs::read(p).map_err(|e| e.to_string())?)) {
             Ok(Value::Object(m)) => Ok(m),
             Ok(_) => Err("not a settings file".to_string()),
             Err(e) => Err(e.to_string()),
@@ -269,14 +284,15 @@ mod tests {
         assert!(!c("floating").reserves() && c("floating").shows() == "smart" && !c("notch").reserves());
     }
     #[test]
-    fn icons_buttons_and_bar_are_apart() {
+    fn old_looks_become_the_new_ones() {
         let c = |v: Value| Config::checked(v.as_object().unwrap().clone());
-        let old = c(json!({ "iconTheme": "themed", "controls": "icons", "tintGround": true }));
-        assert!(old.controls == "themed" && old.bar_color && old.raw.get("tintGround").is_none());
-        assert!(!c(json!({ "controls": "themed", "tintGround": false })).bar_color);
-        let new = c(json!({ "iconTheme": "themed", "controls": "original", "tintGround": true }));
-        assert!(!new.bar_color && new.controls == "original");
-        assert!(c(json!({ "controls": "outline", "barColor": true })).bar_color && !c(json!({})).bar_color);
+        let old = c(json!({ "iconTheme": "themed", "controls": "icons", "tintGround": true, "barColor": true }));
+        assert!(old.controls == "themed" && old.raw.get("tintGround").is_none() && old.raw.get("barColor").is_none());
+        let light = c(json!({ "theme": "glasslight", "material": "album" }));
+        assert_eq!((light.theme.as_str(), light.transparency, light.raw.get("material")), ("white", 0.0, None));
+        assert_eq!(c(json!({ "theme": "nimbus", "material": "smoked" })).transparency, 0.4);
+        assert_eq!(c(json!({ "transparency": 7, "blur": "x" })).transparency, 1.0);
+        assert_eq!((c(json!({})).blur, c(json!({ "theme": "glass" })).theme), ("mica".into(), "glass".into()));
     }
     #[test]
     fn saved_and_read_again() {

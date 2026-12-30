@@ -205,6 +205,42 @@ fn month(a: &App) -> El {
     let g = grid(7, days).rows_fill().gap_y(1.0).grow(1.0);
     card(t, col(vec![row(vec![title, arrow("left", -1), arrow("right", 1)]).gap(2.0), g]).gap(4.0)).pad(10.0, 12.0).w(262.0)
 }
+/// the island of the clock: the time, the month, what the chosen day holds, a timer
+pub fn glance(a: &App) -> El {
+    let (t, c, n) = (&a.ptheme, &a.cal, When::now());
+    let day = text(format!("{}, {} {}", n.day_name(), n.month_name(), n.d)).size(12.5).color(t.dim);
+    let head = row(vec![text(n.hm()).size(34.0).weight(300).lh(1.0).spacing(-1.0).grow(1.0), col(vec![day.end(), sub(t, format!("Week {}", week(c.today))).end()])]).gap(10.0).pad(2.0, 4.0);
+    let now = now_ms();
+    let mut all: Vec<(f64, String, String, bool)> = pending(a).iter().filter(|r| When::at(r.at).day() == c.sel).map(|r| (r.at, r.text.clone(), if r.all_day { "All day".into() } else { When::at(r.at).hm() }, r.at < now)).collect();
+    all.extend(c.on(c.sel).map(|e| (e.start, e.title.clone(), if e.all_day { "All day".into() } else { When::at(e.start).hm() }, false)));
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let more = all.len().saturating_sub(3);
+    let mut plans = vec![row(vec![text(label(c.sel, c.today)).size(12.5).bold().grow(1.0), sub(t, if all.is_empty() { "Nothing planned".into() } else if more > 0 { format!("{more} more") } else { String::new() })])];
+    plans.extend(all.into_iter().take(3).map(|(_, what, at, late)| {
+        row(vec![el(Dir::Stack).w(3.0).h(15.0).radius(1.5).bg(t.accent), text(what).size(12.0).grow(1.0), text(at).size(11.0).color(if late { t.day } else { t.dim })]).gap(9.0).pad(5.0, 9.0).radius(t.radius(9.0)).bg(t.card)
+    }));
+    let halfway = c.running || c.timer().is_some() || (c.watch && c.acc > 0.0);
+    let timer = if halfway {
+        let s = if c.watch { ((c.acc + if c.running { now - c.from } else { 0.0 }) / 1000.0) as i64 } else { c.timer_left().map_or(c.left, |x| x.0).ceil() as i64 };
+        vec![
+            ico("clock", 16.0).color(t.hot),
+            text(clock(s)).size(17.0).bold().grow(1.0),
+            ibtn(t, if c.running { "pause" } else { "play" }, 16.0).bg(t.card_hi).key("cgo").named(if c.running { "Pause" } else { "Go on" }).click(|a, _| go(a)),
+            ibtn(t, "x", 16.0).bg(t.card_hi).key("cstop").named("Stop").click(|a, _| stop(a)),
+        ]
+    } else {
+        let mut v = vec![ico("clock", 16.0).color(t.dim), text("Timer").size(12.0).grow(1.0)];
+        v.extend([5, 10, 25, 60].map(|m: i32| {
+            chip(t, &if m < 60 { format!("{m} min") } else { "1 h".into() }, Tone::Plain).pad(4.0, 8.0).key(format!("ct{m}")).click(move |a, _| {
+                let s = m as f64 * 60.0;
+                (a.cal.watch, a.cal.total, a.cal.left) = (false, s, s);
+                go(a)
+            })
+        }));
+        v
+    };
+    col(vec![head, month(a).w(316.0).h(230.0), col(plans).gap(4.0).pad(0.0, 4.0), row(timer).gap(6.0).h(30.0).pad(0.0, 4.0)]).gap(10.0)
+}
 fn agenda(a: &App) -> El {
     let (t, c, now) = (&a.ptheme, &a.cal, now_ms());
     struct Row {
